@@ -4,10 +4,32 @@ import { getAnathasSnapshotById, getLatestAnathasCountrySnapshot, getLatestAnath
 import {
   getCountryDetails,
   getCurrentCountries,
+  getLatestAnathasStats,
 } from "../services/anathas.service.js";
+import { getGlobalGemStatsHistory } from "../services/anathas-gems.service.js";
 
 export const anathasRouter = Router();
 anathasRouter.use(requireAuth);
+
+
+// Lecture des compteurs Anathas courants ; seule la capture de fin de cycle les archive.
+anathasRouter.get("/stats/latest", async (_req, res, next) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(await getLatestAnathasStats());
+  } catch (error) {
+    next(error);
+  }
+});
+
+anathasRouter.get("/stats/history", async (_req, res, next) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ stats: await getGlobalGemStatsHistory() });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // Historique global des captures automatiques. Aucun bouton ou endpoint de synchronisation manuelle.
 anathasRouter.get("/snapshots", async (req, res, next) => {

@@ -11,11 +11,76 @@ adminRouter.use(requireAuth, requireAdmin);
 adminRouter.get("/users", async (_req, res, next) => {
   try {
     const users = await query(
-      `SELECT user_id, username, email, role, created_at
-       FROM public.app_users
-       ORDER BY lower(username), user_id`,
+      `SELECT u.user_id, u.username, u.email, u.role, u.created_at,
+              COALESCE(a.api_requests_30d, 0)::text AS api_requests_30d,
+              COALESCE(a.db_statements_30d, 0)::text AS db_statements_30d,
+              COALESCE(a.analysis_requests_30d, 0)::text AS analysis_requests_30d,
+              COALESCE(a.errors_30d, 0)::text AS errors_30d,
+              a.last_activity
+       FROM public.app_users u
+       LEFT JOIN (
+         SELECT user_id,
+                SUM(request_count) AS api_requests_30d,
+                SUM(db_statement_count) AS db_statements_30d,
+                SUM(analysis_request_count) AS analysis_requests_30d,
+                SUM(error_count) AS errors_30d,
+                MAX(last_seen_at) AS last_activity
+         FROM public.user_api_activity_daily
+         WHERE activity_date >= (now() AT TIME ZONE 'UTC')::date - 29
+         GROUP BY user_id
+       ) a ON a.user_id = u.user_id
+       ORDER BY lower(u.username), u.user_id`,
     );
     return res.json({ users: users.map((user) => ({ ...user, user_id: String(user.user_id) })) });
+  } catch (error) { next(error); }
+});
+
+adminRouter.get("/usage", async (_req, res, next) => {
+  try {
+    const [todayRows, monthRows, dailyRows] = await Promise.all([
+      query(`SELECT COALESCE(SUM(request_count), 0)::text AS api_requests,
+                    COALESCE(SUM(db_statement_count), 0)::text AS db_statements,
+                    COALESCE(SUM(analysis_request_count), 0)::text AS analysis_requests,
+                    COALESCE(SUM(error_count), 0)::text AS errors,
+                    COUNT(DISTINCT user_id)::text AS active_users
+             FROM public.user_api_activity_daily
+             WHERE activity_date = (now() AT TIME ZONE 'UTC')::date`),
+      query(`SELECT COALESCE(SUM(request_count), 0)::text AS api_requests,
+                    COALESCE(SUM(db_statement_count), 0)::text AS db_statements,
+                    COALESCE(SUM(analysis_request_count), 0)::text AS analysis_requests,
+                    COALESCE(SUM(error_count), 0)::text AS errors
+             FROM public.user_api_activity_daily
+             WHERE activity_date >= date_trunc('month', now() AT TIME ZONE 'UTC')::date`),
+      query(`SELECT activity_date::text AS day,
+                    SUM(request_count)::text AS api_requests,
+                    SUM(db_statement_count)::text AS db_statements,
+                    SUM(analysis_request_count)::text AS analysis_requests
+             FROM public.user_api_activity_daily
+             WHERE activity_date >= (now() AT TIME ZONE 'UTC')::date - 13
+             GROUP BY activity_date ORDER BY activity_date`),
+    ]);
+    return res.json({
+      today: todayRows[0],
+      month: monthRows[0],
+      daily: dailyRows,
+      freeLimits: {
+        cloudflareWorkerRequestsPerDay: 100000,
+        cloudflareCpuMsPerHttpRequest: 10,
+        cloudflareCpuMsPerCron: 10,
+        cloudflareSubrequestsPerInvocation: 50,
+        cloudflareCronTriggersPerAccount: 5,
+        hyperdriveStatementsPerDay: 100000,
+        neonCuHoursPerMonth: 100,
+        neonStorageGbPerProject: 1,
+        neonPublicTransferGbPerMonth: 5,
+      },
+      measurementNotes: {
+        apiRequests: "Requêtes API authentifiées vues par Tablanathas. Les fichiers statiques, les accès anonymes et les invocations Cron ne sont pas attribués à un utilisateur ; le pourcentage affiché est donc un minimum observé, pas le compteur Worker certifié.",
+        dbStatements: "Instructions SQL observées dans les requêtes authentifiées, y compris celles du store de session. Les SQL du Cron sont exclus ; ce compteur est une mesure applicative, pas un relevé Hyperdrive certifié.",
+        analysisRequests: "Nombre d'appels vers des routes qui déclenchent des calculs métier ; ce n'est pas une mesure du temps CPU.",
+        cpuAndNeon: "Le CPU Cloudflare, les CU-heures Neon, le stockage et le transfert sont des métriques fournisseur non exposées à l'application actuelle. Vérifie ces valeurs dans les tableaux de bord Cloudflare et Neon.",
+      },
+    });
   } catch (error) { next(error); }
 });
 
@@ -42,6 +107,70 @@ adminRouter.post("/users", async (req, res, next) => {
     );
     return res.status(201).json({ user: { ...rows[0], user_id: String(rows[0].user_id) } });
   } catch (error) { next(error); }
+});
+
+const updateUserSchema = z.object({
+  username: z.string().trim().min(3).max(100).optional(),
+  role: z.enum(["user", "admin"]).optional(),
+  password: z.string().min(12).max(1024).optional(),
+}).refine((value) => Object.values(value).some((entry) => entry !== undefined), {
+  message: "Aucune modification fournie.",
+});
+
+adminRouter.patch("/users/:id", async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const id = z.coerce.number().int().positive().transform(String).parse(req.params.id);
+    const parsed = updateUserSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Modifications invalides : identifiant de 3 caractères minimum et mot de passe facultatif de 12 caractères minimum." });
+    }
+    const passwordHash = parsed.data.password ? await hashPassword(parsed.data.password) : null;
+    await client.query("BEGIN");
+    await client.query("LOCK TABLE public.app_users IN EXCLUSIVE MODE");
+    const targetResult = await client.query<{ user_id: string; username: string; role: "admin" | "user" }>(
+      `SELECT user_id, username, role FROM public.app_users WHERE user_id = $1`, [id],
+    );
+    const target = targetResult.rows[0];
+    if (!target) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Utilisateur introuvable." });
+    }
+    const username = parsed.data.username ?? target.username;
+    const role = parsed.data.role ?? target.role;
+    if (username.toLocaleLowerCase("fr-FR") === "admin" && role !== "admin") {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "L’identifiant réservé « admin » doit conserver le rôle administrateur." });
+    }
+    if (target.role === "admin" && role !== "admin") {
+      const admins = await client.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM public.app_users WHERE role = 'admin'`,
+      );
+      if (Number(admins.rows[0]?.count ?? 0) <= 1) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Impossible de rétrograder le dernier administrateur." });
+      }
+      if (id === req.session.userId) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Tu ne peux pas retirer ton propre rôle administrateur." });
+      }
+    }
+    const updated = await client.query(
+      `UPDATE public.app_users
+       SET username = $2, role = $3,
+           password_hash = COALESCE($4, password_hash), updated_at = now()
+       WHERE user_id = $1
+       RETURNING user_id, username, email, role, created_at`,
+      [id, username, role, passwordHash],
+    );
+    await client.query("COMMIT");
+    return res.json({ user: { ...updated.rows[0], user_id: String(updated.rows[0].user_id) } });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    return next(error);
+  } finally {
+    client.release();
+  }
 });
 
 adminRouter.delete("/users/:id", async (req, res, next) => {

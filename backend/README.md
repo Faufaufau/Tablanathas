@@ -102,3 +102,13 @@ Le planificateur Anathas est lancé avec le serveur et utilise `Europe/Paris`, y
 En `NODE_ENV=production`, le backend exige une valeur `WEB_ORIGIN` publique valide, refuse `localhost` et active les cookies de session sécurisés. `SESSION_SECRET` doit être aléatoire, long et distinct de celui de développement.
 
 Voir [`../DEPLOYMENT.md`](../DEPLOYMENT.md) pour les exemples de configuration, la séparation des environnements et le proxy Nginx.
+
+### Paramètres permanents par joueur et technologies supérieures
+
+Pour une base existante ayant déjà reçu les migrations précédentes jusqu'à la 011, appliquer une seule fois la migration suivante après sauvegarde :
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f .\sql\012_persistent_player_settings_and_tech_sup.sql
+```
+
+Cette migration crée `user_scenario_player_settings`, reprend les derniers ratios et paramètres connus des anciennes surcharges par tour, puis ajoute les trois niveaux de technologies supérieures supposés. Les paramètres sont propres à l'utilisateur, au scénario et au joueur ; ils sont réutilisés sur tous les tours. Ne relance pas le bootstrap de production sur une base déjà utilisée.

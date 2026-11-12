@@ -1,11 +1,50 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import pg from "pg";
+import pg, { type PoolClient } from "pg";
 import { config } from "./config.js";
 
 const { Pool } = pg;
 type PgPool = InstanceType<typeof Pool>;
 
 const poolContext = new AsyncLocalStorage<PgPool>();
+
+export type DbUsageTracker = { statements: number; muted: boolean };
+const dbUsageContext = new AsyncLocalStorage<DbUsageTracker>();
+
+export function runWithDbUsageTracker<T>(tracker: DbUsageTracker, callback: () => T): T {
+  return dbUsageContext.run(tracker, callback);
+}
+
+export function getDbUsageStatementCount(): number {
+  return dbUsageContext.getStore()?.statements ?? 0;
+}
+
+export function withoutDbUsageTracking<T>(callback: () => T): T {
+  const tracker = dbUsageContext.getStore();
+  if (!tracker) return callback();
+  const wasMuted = tracker.muted;
+  tracker.muted = true;
+  try { return callback(); } finally { tracker.muted = wasMuted; }
+}
+
+function countDbStatement(): void {
+  const tracker = dbUsageContext.getStore();
+  if (tracker && !tracker.muted) tracker.statements += 1;
+}
+
+function instrumentClient(client: PoolClient): PoolClient {
+  return new Proxy(client, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target) as unknown;
+      if (property === "query" && typeof value === "function") {
+        return (...args: unknown[]) => {
+          countDbStatement();
+          return (value as (...queryArgs: unknown[]) => unknown).apply(target, args);
+        };
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 const configuredPoolSize = Number(process.env.PG_POOL_MAX ?? 10);
 const maxPoolSize = Number.isFinite(configuredPoolSize)
   ? Math.max(1, Math.min(10, Math.floor(configuredPoolSize)))
@@ -50,6 +89,24 @@ export const pool = new Proxy({} as PgPool, {
   get(_target, property) {
     const currentPool = getCurrentPool();
     const value = Reflect.get(currentPool, property, currentPool) as unknown;
+    if (property === "query" && typeof value === "function") {
+      return (...args: unknown[]) => {
+        countDbStatement();
+        return (value as (...queryArgs: unknown[]) => unknown).apply(currentPool, args);
+      };
+    }
+    if (property === "connect" && typeof value === "function") {
+      return (...args: unknown[]) => {
+        const connect = value as (...connectArgs: unknown[]) => unknown;
+        if (typeof args[0] === "function") {
+          const callback = args[0] as (error: Error | undefined, client: PoolClient, release: (error?: Error | boolean) => void) => void;
+          return connect.call(currentPool, (error: Error | undefined, client: PoolClient, release: (error?: Error | boolean) => void) => {
+            callback(error, instrumentClient(client), release);
+          });
+        }
+        return (connect.apply(currentPool, args) as Promise<PoolClient>).then(instrumentClient);
+      };
+    }
     return typeof value === "function" ? value.bind(currentPool) : value;
   },
 });
@@ -58,6 +115,7 @@ export async function query<T extends pg.QueryResultRow>(
   text: string,
   values: unknown[] = []
 ): Promise<T[]> {
+  countDbStatement();
   const result = await getCurrentPool().query<T>(text, values);
   return result.rows;
 }

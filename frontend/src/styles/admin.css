@@ -87,3 +87,41 @@
   background: rgba(67, 92, 153, 0.2);
   border-color: #526eaa;
 }
+
+.admin-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 0 var(--content-gutter) 16px;
+}
+.admin-usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--color-border-soft);
+  border-radius: 12px;
+  background: var(--color-surface-raised);
+}
+.admin-usage-card > span { display: flex; align-items: center; gap: 7px; color: var(--color-text-soft); font-size: .82rem; }
+.admin-usage-card > strong { color: var(--color-text-strong); font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+.admin-usage-card > small { color: var(--color-text-soft); line-height: 1.45; }
+.admin-quota-notes, .admin-usage-month { margin: 0 var(--content-gutter) 16px; padding: 13px 15px; border: 1px solid var(--color-border-soft); border-radius: 10px; background: var(--color-surface-raised); }
+.admin-quota-notes p { margin: 0 0 8px; color: var(--color-text); font-size: .83rem; line-height: 1.5; }
+.admin-quota-notes p:last-of-type { margin-bottom: 8px; }
+.admin-quota-notes small { display: block; color: var(--color-text-soft); font-size: .75rem; line-height: 1.5; }
+.admin-usage-month { display: flex; flex-wrap: wrap; gap: 12px 24px; color: var(--color-text-soft); font-size: .8rem; }
+.admin-usage-month strong { color: var(--color-text-strong); }
+.admin-user-row--extended { grid-template-columns: minmax(0, 1fr) auto auto; }
+.admin-user-row__identity small { color: #9baaca; font-size: .75rem; line-height: 1.5; }
+.admin-user-actions { display: flex; gap: 7px; align-items: center; }
+.admin-edit-button { min-height: 34px; padding: 6px 10px; font-size: .78rem; }
+.admin-user-editor { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 180px minmax(0, 1fr); gap: 12px; padding: 14px; border-top: 1px solid var(--color-border-soft); }
+.admin-user-editor .form-actions { grid-column: 1 / -1; padding: 0; }
+@media (max-width: 760px) {
+  .admin-usage-grid { grid-template-columns: 1fr; }
+  .admin-user-row--extended { grid-template-columns: 1fr; }
+  .admin-user-actions { justify-content: flex-start; }
+  .admin-user-editor { grid-template-columns: 1fr; }
+  .admin-user-editor .form-actions { grid-column: auto; }
+}

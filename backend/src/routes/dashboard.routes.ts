@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import * as repository from "../repositories/dashboard.repository.js";
 import { requireAuth } from "../middleware/require-auth.js";
-import { getPlayerDetail, savePlayerOverrides } from "../repositories/config.repository.js";
+import { getPlayerDetail, resetPlayerSettings, savePlayerSettings, savePlayerCountryNote } from "../repositories/config.repository.js";
 
 export const dashboardRouter = Router();
 
@@ -71,27 +71,60 @@ dashboardRouter.get("/players/:id/details", async (req, res, next) => {
   }
 });
 
-dashboardRouter.put("/players/:id/overrides", async (req, res, next) => {
+dashboardRouter.put("/players/:id/settings", async (req, res, next) => {
   try {
     const id = z.coerce.number().int().positive().transform(String).parse(req.params.id);
     const input = z.object({
-      game_turn: z.coerce.number().int().nonnegative(),
       scenario_id: z.coerce.number().int().positive().transform(String),
-      agricultural_zones: z.coerce.number().int().min(0).max(2_000_000),
-      habitable_zones: z.coerce.number().int().min(0).max(2_000_000),
-      industrial_zones: z.coerce.number().int().min(0).max(2_000_000),
-      commercial_zones: z.coerce.number().int().min(0).max(2_000_000),
+      base_game_turn: z.coerce.number().int().nonnegative(),
+      agricultural_zones: z.coerce.number().int().nonnegative(),
+      habitable_zones: z.coerce.number().int().nonnegative(),
+      industrial_zones: z.coerce.number().int().nonnegative(),
+      commercial_zones: z.coerce.number().int().nonnegative(),
       budget_200_enabled: z.boolean(),
       dense_residential_zones_enabled: z.boolean(),
       social_integration_pact_enabled: z.boolean(),
       reduced_holidays_enabled: z.boolean(),
       forest_exploitation_enabled: z.boolean(),
       industrial_zone_housing_enabled: z.boolean(),
+      tech_sup_cohesion_level: z.coerce.number().int().min(0).max(2_147_483_647),
+      tech_sup_productivity_level: z.coerce.number().int().min(0).max(2_147_483_647),
+      tech_sup_profit_level: z.coerce.number().int().min(0).max(2_147_483_647),
     }).parse(req.body);
-    res.json({ override: await savePlayerOverrides(req.session.userId!, id, input) });
+    res.json({ settings: await savePlayerSettings(req.session.userId!, id, input) });
   } catch (error) {
     next(error);
   }
+});
+
+dashboardRouter.put("/players/:id/note", async (req, res, next) => {
+  try {
+    const id = z.coerce.number().int().positive().transform(String).parse(req.params.id);
+    const { note, scenario_id: scenarioId } = z.object({
+      note: z.string().max(1000),
+      scenario_id: z.coerce.number().int().positive().transform(String),
+    }).parse(req.body);
+    res.json(await savePlayerCountryNote(req.session.userId!, id, scenarioId, note));
+  } catch (error) {
+    next(error);
+  }
+});
+
+dashboardRouter.delete("/players/:id/settings", async (req, res, next) => {
+  try {
+    const id = z.coerce.number().int().positive().transform(String).parse(req.params.id);
+    const scenarioId = z.coerce.number().int().positive().transform(String).parse(req.query.scenario_id);
+    res.json(await resetPlayerSettings(req.session.userId!, id, scenarioId));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Ancienne route : les hypothèses par tour ont été remplacées par des paramètres permanents.
+dashboardRouter.put("/players/:id/overrides", (_req, res) => {
+  return res.status(410).json({
+    error: "Les paramètres de joueur sont désormais enregistrés durablement via /settings.",
+  });
 });
 
 dashboardRouter.get("/players/:id/history", async (req, res, next) => {

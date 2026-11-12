@@ -150,3 +150,250 @@
   padding: 0 24px 24px;
   color: var(--color-text-soft);
 }
+
+/* Analyse mondiale */
+.world-page { display: grid; gap: 1.25rem; }
+.world-section { min-width: 0; }
+/* Tous les contenus de la page Monde s'alignent sur le retrait du panel-header. */
+.world-section > :not(.panel-header) { margin-inline: var(--content-gutter); }
+.world-ranking-card > .table-container,
+.world-ranking-card > .pagination { margin-inline: var(--content-gutter); }
+.world-filter-row, .world-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 1rem; margin: 0 0 1rem; padding-left: 0; }
+.world-filter-row label, .world-controls label { display: grid; gap: .4rem; color: var(--muted, #98a5c1); font-size: .82rem; }
+.world-filter-row select, .world-controls select { min-width: 220px; padding: .65rem .8rem; border: 1px solid #34415f; border-radius: 9px; background: #141c30; color: inherit; }
+.world-toggle { display: inline-flex !important; align-items: center; gap: .55rem !important; padding: .65rem .8rem; border: 1px solid #34415f; border-radius: 9px; }
+.world-toggle input { accent-color: #a78bfa; }
+.world-chart-grid, .world-rankings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.world-rankings-grid { align-items: start; }
+.world-ranking-card { min-width: 0; }
+.world-resource-tiles { display: flex; flex-wrap: wrap; align-items: stretch; gap: .55rem; }
+.world-resource-tile { flex: 1 1 190px; min-width: 145px; display: flex; flex-direction: column; justify-content: space-between; gap: .65rem; padding: 1rem; border: 1px solid #465477; border-radius: 12px; background-color: #8799a0; }
+.world-tile-name { color: #c4cde0; font-size: .9rem; }
+.world-resource-tile strong { color: #f2f5fb; font-size: clamp(1rem, 1.55vw, 1.45rem); overflow-wrap: anywhere; }
+.world-tile-delta { color: #a9b4c9; font-size: .82rem; }
+.world-tile-delta.positive { color: #70d5af; }
+.world-tile-delta.negative { color: #ee8995; }
+.world-method-note { margin: .9rem 0 0; color: #9ba8c1; font-size: .82rem; line-height: 1.55; }
+.world-section > .notice { margin-top: .8rem; }
+@media (max-width: 900px) { .world-chart-grid, .world-rankings-grid { grid-template-columns: 1fr; } }
+
+/* Répartition mondiale en treemap : chaque aire représente exactement la part de la valeur. */
+.world-filter-row--movement { align-items: end; }
+.world-territory-chart { min-width: 0; overflow: hidden; }
+.world-territory-chart h3 { margin-bottom: 14px; }
+.world-alliance-legend,
+.world-treemap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem 1.1rem;
+  margin-top: 1rem;
+  margin-left: 0;
+  margin-bottom: 1rem;
+  color: #b7c4d9;
+  font-size: .78rem;
+}
+.world-alliance-legend span,
+.world-treemap-legend span { display: inline-flex; align-items: center; gap: .45rem; }
+.world-alliance-legend i,
+.world-treemap-legend i,
+.world-alliance-swatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  flex: 0 0 11px;
+  border-radius: 2px;
+}
+.world-war-history { margin-top: 1.5rem; }
+.world-war-history__heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: .7rem; }
+.world-war-history__heading h3 { margin: 0; }
+.world-war-history__heading span { color: #8f9fba; font-size: .78rem; }
+.world-war-table td { vertical-align: middle; }
+.world-ranking-table { width: 100%; table-layout: fixed; }
+.world-ranking-col-rank { width: 9%; }
+.world-ranking-col-kind { width: 18%; }
+.world-ranking-col-name { width: 32%; }
+.world-ranking-col-members { width: 13%; }
+.world-ranking-col-value { width: 28%; }
+/* Le libellé Mt - Soldats est long : réserver davantage de largeur à la valeur. */
+.world-ranking-table--military .world-ranking-col-kind { width: 14%; }
+.world-ranking-table--military .world-ranking-col-name { width: 27%; }
+.world-ranking-table--military .world-ranking-col-value { width: 37%; }
+.world-ranking-table .world-ranking-name { display: flex; align-items: center; gap: .4rem; width: 100%; min-width: 0; }
+.world-ranking-table .world-ranking-name > span { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.world-ranking-table th, .world-ranking-table td { padding-left: .5rem; padding-right: .5rem; }
+.world-ranking-table td:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.world-ranking-row--alliance td { font-weight: 650; }
+.world-ranking-row--alliance td:nth-child(2) { font-weight: 700; }
+.world-ranking-kind { display: inline-flex; align-items: center; border: 1px solid #44516c; border-radius: 999px; padding: .2rem .55rem; color: #aebbd1; font-size: .7rem; }
+.world-ranking-kind--alliance { color: #f2f5fb; }
+.world-ranking-kind--country { color: #f2f5fb; }
+.world-treemap {
+  position: relative;
+  width: auto;
+  height: clamp(260px, 52vh, 620px);
+  overflow: hidden;
+  background: #111820;
+  border: 1px solid #34415f;
+  border-radius: 7px;
+  isolation: isolate;
+}
+.world-resource-tile {
+  position: absolute;
+  display: flex;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(2px, .45vw, 8px);
+  overflow: hidden;
+  padding: clamp(3px, .9vw, 14px);
+  border: 1px solid rgba(10, 17, 24, .75);
+  border-radius: 1px;
+  color: #fff;
+  text-align: center;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
+}
+.world-resource-tile > span {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.world-tile-name {
+  color: #fff;
+  max-width: 100%;
+  font-size: .78rem;
+  font-weight: 750;
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0,0,0,.35);
+}
+.world-tile-value {
+  color: rgba(255,255,255,.98);
+  max-width: 100%;
+  font-size: .68rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgba(0,0,0,.35);
+}
+.world-tile-delta {
+  color: rgba(255,255,255,.96);
+  max-width: 100%;
+  font-size: .64rem;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgba(0,0,0,.35);
+}
+.world-resource-tile--compact .world-tile-delta { display: none; }
+.world-resource-tile--tiny .world-tile-value,
+.world-resource-tile--tiny .world-tile-delta { display: none; }
+
+/* La répartition stratégique occupe exactement la hauteur visible de l'écran. */
+.world-section--resource-distribution {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.world-section--resource-distribution > .panel-header,
+.world-section--resource-distribution > .world-controls,
+.world-section--resource-distribution > .world-treemap-legend {
+  flex: 0 0 auto;
+}
+.world-section--resource-distribution > .world-controls {
+  margin-bottom: .65rem;
+}
+.world-section--resource-distribution > .world-treemap {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  max-height: none;
+}
+.world-section--resource-distribution > .world-treemap-legend {
+  margin-top: .65rem;
+  margin-bottom: .65rem;
+}
+
+@media (max-width: 600px) {
+  .world-section > .panel-header,
+  .world-ranking-card > .panel-header { padding-inline: var(--content-gutter-mobile); }
+  .world-section > :not(.panel-header),
+  .world-ranking-card > .table-container,
+  .world-ranking-card > .pagination {
+    margin-inline: var(--content-gutter-mobile);
+  }
+  .world-section--resource-distribution > .panel-header {
+    padding-top: 14px;
+    padding-bottom: 10px;
+  }
+  .world-section--resource-distribution > .world-controls {
+    gap: .55rem;
+    margin-bottom: .4rem;
+  }
+  .world-section--resource-distribution > .world-treemap-legend {
+    margin-top: .4rem;
+    margin-bottom: .4rem;
+    font-size: .7rem;
+  }
+}
+@media (max-height: 620px) {
+  .world-section--resource-distribution > .panel-header {
+    padding-top: 10px;
+    padding-bottom: 8px;
+  }
+  .world-section--resource-distribution > .panel-header h2 { font-size: 1.15rem; }
+  .world-section--resource-distribution > .panel-header p:not(.eyebrow) { margin-bottom: 0; font-size: .76rem; }
+  .world-section--resource-distribution > .world-controls { margin-bottom: .3rem; }
+  .world-section--resource-distribution > .world-treemap-legend { margin-block: .3rem; }
+}
+
+.world-treemap-legend__scale { width: 110px !important; height: 9px !important; border-radius: 3px !important; background: linear-gradient(90deg, #67000a 0%, #eb0013 24%, #a38f9b 43%, #8799a0 50%, #50cf90 76%, #1e8b54 100%); }
+@media (max-width: 900px) {
+  .world-treemap { height: clamp(240px, 48vh, 500px); }
+  .world-war-history__heading { align-items: flex-start; flex-direction: column; gap: .25rem; }
+}
+@media (max-width: 600px) {
+  .world-treemap { height: clamp(220px, 44vh, 400px); }
+  .world-ranking-table th,
+  .world-ranking-table td { padding: 10px 12px; }
+}
+
+.world-peace-result { display: inline-flex; flex-direction: column; gap: .15rem; color: #c5cbd6; }
+.world-peace-result small { color: #8f9fba; font-size: .72rem; }
+
+.world-war-source { display: inline-flex; align-items: center; max-width: 100%; padding: .18rem .42rem; border-radius: 5px; font-size: .68rem; line-height: 1.25; white-space: nowrap; }
+.world-war-source--official { color: #b9d9ff; background: rgba(86, 145, 213, .18); }
+.world-war-source--inferred { color: #f6d69e; background: rgba(205, 148, 63, .18); }
+@media (max-width: 600px) {
+  .world-ranking-col-kind { width: 20%; }
+  .world-ranking-col-name { width: 28%; }
+  .world-ranking-col-members { width: 12%; }
+  .world-ranking-col-value { width: 31%; }
+  .world-ranking-table--military .world-ranking-col-kind { width: 16%; }
+  .world-ranking-table--military .world-ranking-col-name { width: 24%; }
+  .world-ranking-table--military .world-ranking-col-value { width: 39%; }
+  .world-ranking-table th, .world-ranking-table td { padding: 8px 5px; font-size: .76rem; }
+  .world-ranking-kind { padding: .15rem .3rem; font-size: .62rem; }
+}
+.world-war-source--expedition { color: #f7dfa7; background: rgba(229, 180, 92, .2); border: 1px solid rgba(229, 180, 92, .3); }
+.world-war-source--snapshot { color: #c5cfda; background: rgba(146, 160, 178, .16); border: 1px solid rgba(146, 160, 178, .24); }
+
+.world-expedition-balances { margin-top: 1rem; padding-top: .85rem; border-top: 1px solid rgba(148, 163, 184, .18); }
+.world-expedition-balances h4 { margin: 0 0 .65rem; color: var(--text-primary, #e8edf7); font-size: .88rem; }
+.world-expedition-balances__list { display: flex; flex-wrap: wrap; gap: .55rem; }
+.world-expedition-balances__item { display: grid; grid-template-columns: minmax(120px, auto) auto; gap: .15rem .7rem; align-items: baseline; padding: .55rem .7rem; border: 1px solid rgba(148, 163, 184, .2); border-radius: 8px; background: rgba(148, 163, 184, .045); }
+.world-expedition-balances__item span { color: var(--text-secondary, #b9c4d8); font-size: .76rem; }
+.world-expedition-balances__item strong { color: var(--text-primary, #e8edf7); font-size: .82rem; font-variant-numeric: tabular-nums; }
+.world-expedition-balances__item small { grid-column: 1 / -1; color: var(--text-muted, #8e9bb3); font-size: .66rem; }

@@ -47,6 +47,23 @@ export type UserConfig = {
   max_scenarios: number
 }
 
+export type PlayerScenarioSettings = {
+  agricultural_zones_pct: number | string | null
+  habitable_zones_pct: number | string | null
+  industrial_zones_pct: number | string | null
+  commercial_zones_pct: number | string | null
+  budget_200_enabled: boolean
+  dense_residential_zones_enabled: boolean
+  social_integration_pact_enabled: boolean
+  reduced_holidays_enabled: boolean
+  forest_exploitation_enabled: boolean
+  industrial_zone_housing_enabled: boolean
+  tech_sup_cohesion_level: number | string
+  tech_sup_productivity_level: number | string
+  tech_sup_profit_level: number | string
+  updated_at: string
+}
+
 export type PlayerDetailResponse = {
   player: Record<string, unknown> & {
     player_id: string | number
@@ -91,19 +108,9 @@ export type PlayerDetailResponse = {
   game_turn: number | string
   scenario_id: string | number | null
   settings: PersonalSettings | null
-  override: {
-    agricultural_zones: number | string | null
-    habitable_zones: number | string | null
-    industrial_zones: number | string | null
-    commercial_zones: number | string | null
-    budget_200_enabled: boolean | null
-    dense_residential_zones_enabled: boolean | null
-    social_integration_pact_enabled: boolean | null
-    reduced_holidays_enabled: boolean | null
-    forest_exploitation_enabled: boolean | null
-    industrial_zone_housing_enabled: boolean | null
-    updated_at: string
-  } | null
+  player_settings: PlayerScenarioSettings | null
+  country_note: string
+  country_note_updated_at: string | null
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -182,16 +189,42 @@ export function getPlayerDetails(playerId: string | number, gameTurn?: number, s
   return request<PlayerDetailResponse>(`/api/players/${encodeURIComponent(String(playerId))}/details${suffix}`, { signal })
 }
 
-export function savePlayerOverrides(
+export function savePlayerSettings(
   playerId: string | number,
   values: {
-    game_turn: number; scenario_id: string | number; agricultural_zones: number; habitable_zones: number;
-    industrial_zones: number; commercial_zones: number; budget_200_enabled: boolean;
-    dense_residential_zones_enabled: boolean; social_integration_pact_enabled: boolean;
-    reduced_holidays_enabled: boolean; forest_exploitation_enabled: boolean; industrial_zone_housing_enabled: boolean
+    scenario_id: string | number
+    base_game_turn: number
+    agricultural_zones: number
+    habitable_zones: number
+    industrial_zones: number
+    commercial_zones: number
+    budget_200_enabled: boolean
+    dense_residential_zones_enabled: boolean
+    social_integration_pact_enabled: boolean
+    reduced_holidays_enabled: boolean
+    forest_exploitation_enabled: boolean
+    industrial_zone_housing_enabled: boolean
+    tech_sup_cohesion_level: number
+    tech_sup_productivity_level: number
+    tech_sup_profit_level: number
   },
 ) {
-  return request<{ override: PlayerDetailResponse['override'] }>(`/api/players/${encodeURIComponent(String(playerId))}/overrides`, {
+  return request<{ settings: PlayerScenarioSettings }>(`/api/players/${encodeURIComponent(String(playerId))}/settings`, {
     method: 'PUT', body: JSON.stringify(values),
+  })
+}
+
+export function resetPlayerSettings(playerId: string | number, scenarioId: string | number) {
+  const query = new URLSearchParams({ scenario_id: String(scenarioId) })
+  return request<{ player_id: string | number; scenario_id: string | number; reset: boolean }>(
+    `/api/players/${encodeURIComponent(String(playerId))}/settings?${query.toString()}`,
+    { method: 'DELETE' },
+  )
+}
+
+
+export function savePlayerCountryNote(playerId: string | number, scenarioId: string | number, note: string) {
+  return request<{ note: string; updated_at: string | null }>(`/api/players/${encodeURIComponent(String(playerId))}/note`, {
+    method: 'PUT', body: JSON.stringify({ scenario_id: scenarioId, note }),
   })
 }

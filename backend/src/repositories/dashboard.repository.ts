@@ -25,31 +25,39 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
           OR ($5::bigint IS NOT NULL AND s.scenario_id = $5::bigint))
     ), base_source AS (
       SELECT d.*,
+             COALESCE(public.estimate_tech_sup_level(
+               st.score, st.population, st.land_size,
+               st.agriculture_tech, st.industry_tech, st.commerce_tech,
+               st.wonder_score, st.military_victories, st.military_defeats
+             ), 0)::numeric AS calc_estimated_tech_sup_level,
+             st.happiness AS player_happiness,
              GREATEST(CASE WHEN st.habitable_regions IS NOT NULL
                THEN FLOOR(GREATEST(st.habitable_regions::numeric, 0) / 20000)
                ELSE GREATEST(COALESCE(d.total_zones, 0)::numeric, 0)
              END, 0) AS calc_total_zones,
-             o.agricultural_zones AS override_agricultural_zones,
-             o.habitable_zones AS override_habitable_zones,
-             o.industrial_zones AS override_industrial_zones,
-             o.commercial_zones AS override_commercial_zones,
-             COALESCE(settings.default_agricultural_zones_pct, 0) AS default_agricultural_zones_pct,
-             COALESCE(settings.default_habitable_zones_pct, 0) AS default_habitable_zones_pct,
-             COALESCE(settings.default_industrial_zones_pct, 0) AS default_industrial_zones_pct,
-             COALESCE(settings.default_commercial_zones_pct, 0) AS default_commercial_zones_pct,
+             COALESCE(ps.agricultural_zones_pct, settings.default_agricultural_zones_pct, 10)::numeric AS calc_agricultural_zones_pct,
+             COALESCE(ps.habitable_zones_pct, settings.default_habitable_zones_pct, 40)::numeric AS calc_habitable_zones_pct,
+             COALESCE(ps.industrial_zones_pct, settings.default_industrial_zones_pct, 20)::numeric AS calc_industrial_zones_pct,
+             COALESCE(ps.commercial_zones_pct, settings.default_commercial_zones_pct, 30)::numeric AS calc_commercial_zones_pct,
              COALESCE(settings.population_in_economy_pct, 80)::numeric AS calc_population_in_economy_pct,
-             COALESCE(o.budget_200_enabled, settings.default_budget_200_enabled, false) AS calc_budget_200_enabled,
-             COALESCE(o.dense_residential_zones_enabled, settings.default_dense_residential_zones_enabled, true) AS calc_dense_residential_zones_enabled,
-             COALESCE(o.social_integration_pact_enabled, settings.default_social_integration_pact_enabled, false) AS calc_social_integration_pact_enabled,
-             COALESCE(o.reduced_holidays_enabled, settings.default_reduced_holidays_enabled, false) AS calc_reduced_holidays_enabled,
-             COALESCE(o.forest_exploitation_enabled, settings.default_forest_exploitation_enabled, false) AS calc_forest_exploitation_enabled,
-             COALESCE(o.industrial_zone_housing_enabled, settings.default_industrial_zone_housing_enabled, false) AS calc_industrial_zone_housing_enabled,
-             CASE WHEN COALESCE(o.reduced_holidays_enabled, settings.default_reduced_holidays_enabled, false) THEN 1.3::numeric ELSE 1.0::numeric END AS calc_industry_commerce_gross_multiplier,
-             CASE WHEN COALESCE(o.forest_exploitation_enabled, settings.default_forest_exploitation_enabled, false) THEN 1.4::numeric ELSE 1.0::numeric END AS calc_forest_exploitation_multiplier,
-             CASE WHEN COALESCE(o.dense_residential_zones_enabled, settings.default_dense_residential_zones_enabled, true) THEN 1.2::numeric ELSE 1.0::numeric END AS calc_dense_residential_multiplier,
-             CASE WHEN COALESCE(o.social_integration_pact_enabled, settings.default_social_integration_pact_enabled, false) THEN 1.2::numeric ELSE 1.0::numeric END AS calc_social_integration_multiplier,
-             CASE WHEN COALESCE(o.industrial_zone_housing_enabled, settings.default_industrial_zone_housing_enabled, false) THEN 1.4::numeric ELSE 1.0::numeric END AS calc_industrial_housing_multiplier,
-             CASE WHEN COALESCE(o.budget_200_enabled, settings.default_budget_200_enabled, false)
+             COALESCE(ps.budget_200_enabled, settings.default_budget_200_enabled, false) AS calc_budget_200_enabled,
+             COALESCE(ps.dense_residential_zones_enabled, settings.default_dense_residential_zones_enabled, true) AS calc_dense_residential_zones_enabled,
+             COALESCE(ps.social_integration_pact_enabled, settings.default_social_integration_pact_enabled, false) AS calc_social_integration_pact_enabled,
+             COALESCE(ps.reduced_holidays_enabled, settings.default_reduced_holidays_enabled, false) AS calc_reduced_holidays_enabled,
+             COALESCE(ps.forest_exploitation_enabled, settings.default_forest_exploitation_enabled, false) AS calc_forest_exploitation_enabled,
+             COALESCE(ps.industrial_zone_housing_enabled, settings.default_industrial_zone_housing_enabled, false) AS calc_industrial_zone_housing_enabled,
+             COALESCE(ps.tech_sup_cohesion_level, 0)::numeric AS calc_tech_sup_cohesion_level,
+             COALESCE(ps.tech_sup_productivity_level, 0)::numeric AS calc_tech_sup_productivity_level,
+             COALESCE(ps.tech_sup_profit_level, 0)::numeric AS calc_tech_sup_profit_level,
+             (1 + COALESCE(ps.tech_sup_cohesion_level, 0)::numeric / 100) AS calc_cohesion_population_multiplier,
+             (1 + 1.5 * COALESCE(ps.tech_sup_productivity_level, 0)::numeric / 100) AS calc_industry_productivity_multiplier,
+             (1 + COALESCE(ps.tech_sup_profit_level, 0)::numeric / 25) AS calc_commerce_profit_multiplier,
+             CASE WHEN COALESCE(ps.reduced_holidays_enabled, settings.default_reduced_holidays_enabled, false) THEN 1.3::numeric ELSE 1.0::numeric END AS calc_industry_commerce_gross_multiplier,
+             CASE WHEN COALESCE(ps.forest_exploitation_enabled, settings.default_forest_exploitation_enabled, false) THEN 1.4::numeric ELSE 1.0::numeric END AS calc_forest_exploitation_multiplier,
+             CASE WHEN COALESCE(ps.dense_residential_zones_enabled, settings.default_dense_residential_zones_enabled, true) THEN 1.2::numeric ELSE 1.0::numeric END AS calc_dense_residential_multiplier,
+             CASE WHEN COALESCE(ps.social_integration_pact_enabled, settings.default_social_integration_pact_enabled, false) THEN 1.2::numeric ELSE 1.0::numeric END AS calc_social_integration_multiplier,
+             CASE WHEN COALESCE(ps.industrial_zone_housing_enabled, settings.default_industrial_zone_housing_enabled, false) THEN 1.4::numeric ELSE 1.0::numeric END AS calc_industrial_housing_multiplier,
+             CASE WHEN COALESCE(ps.budget_200_enabled, settings.default_budget_200_enabled, false)
                THEN 1.15::numeric ELSE 1.0::numeric END AS calc_budget_productivity_multiplier,
              COALESCE(
                NULLIF(st.research_budget_estimate_billion, 0),
@@ -82,29 +90,29 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
          OR ($2::integer IS NOT NULL AND d.game_turn = $2::integer)))
       LEFT JOIN public.user_game_settings settings
         ON settings.user_id = $1 AND settings.game_id = d.game_id
-      LEFT JOIN public.user_scenario_player_overrides o
-        ON o.scenario_id = sc.scenario_id
-       AND o.game_id = d.game_id AND o.player_id = d.player_id AND o.base_game_turn = d.game_turn
+      LEFT JOIN public.user_scenario_player_settings ps
+        ON ps.scenario_id = sc.scenario_id
+       AND ps.game_id = d.game_id AND ps.player_id = d.player_id
       LEFT JOIN public.player_turn_state st
         ON st.player_id = d.player_id AND st.game_id = d.game_id AND st.game_turn = d.game_turn
     ), base_habitable AS (
       SELECT b.*,
              LEAST(
                GREATEST(COALESCE(b.calc_total_zones, 0), 0)::numeric,
-               GREATEST(COALESCE(
-                 b.override_habitable_zones,
-                 ROUND(GREATEST(COALESCE(b.calc_total_zones, 0), 0)::numeric * b.default_habitable_zones_pct / 100)
-               ), 0)::numeric
+               GREATEST(
+                 ROUND(GREATEST(COALESCE(b.calc_total_zones, 0), 0)::numeric * b.calc_habitable_zones_pct / 100),
+                 0
+               )::numeric
              ) AS calc_habitable_zones
       FROM base_source b
     ), base_agricultural AS (
       SELECT h.*,
              LEAST(
                GREATEST(COALESCE(h.calc_total_zones, 0), 0)::numeric - h.calc_habitable_zones,
-               GREATEST(COALESCE(
-                 h.override_agricultural_zones,
-                 ROUND(GREATEST(COALESCE(h.calc_total_zones, 0), 0)::numeric * h.default_agricultural_zones_pct / 100)
-               ), 0)::numeric
+               GREATEST(
+                 ROUND(GREATEST(COALESCE(h.calc_total_zones, 0), 0)::numeric * h.calc_agricultural_zones_pct / 100),
+                 0
+               )::numeric
              ) AS calc_agricultural_zones
       FROM base_habitable h
     ), base_industrial AS (
@@ -113,10 +121,10 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
                LEAST(
                  GREATEST(COALESCE(a.calc_total_zones, 0), 0)::numeric
                    - a.calc_habitable_zones - a.calc_agricultural_zones,
-                 GREATEST(COALESCE(
-                   a.override_industrial_zones,
-                   ROUND(GREATEST(COALESCE(a.calc_total_zones, 0), 0)::numeric * a.default_industrial_zones_pct / 100)
-                 ), 0)::numeric
+                 GREATEST(
+                   ROUND(GREATEST(COALESCE(a.calc_total_zones, 0), 0)::numeric * a.calc_industrial_zones_pct / 100),
+                   0
+                 )::numeric
                ), 0
              ) AS calc_industrial_zones
       FROM base_agricultural a
@@ -126,10 +134,10 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
                LEAST(
                  GREATEST(COALESCE(i.calc_total_zones, 0), 0)::numeric
                    - i.calc_habitable_zones - i.calc_agricultural_zones - i.calc_industrial_zones,
-                 GREATEST(COALESCE(
-                   i.override_commercial_zones,
-                   ROUND(GREATEST(COALESCE(i.calc_total_zones, 0), 0)::numeric * i.default_commercial_zones_pct / 100)
-                 ), 0)::numeric
+                 GREATEST(
+                   ROUND(GREATEST(COALESCE(i.calc_total_zones, 0), 0)::numeric * i.calc_commercial_zones_pct / 100),
+                   0
+                 )::numeric
                ), 0
              ) AS calc_commercial_zones
       FROM base_industrial i
@@ -147,13 +155,60 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
              b.industry_gross_per_capita * b.calc_industry_commerce_gross_multiplier AS calc_industry_gross_per_capita,
              b.commerce_gross_per_capita * b.calc_industry_commerce_gross_multiplier AS calc_commerce_gross_per_capita,
              b.industry_net_per_capita * b.calc_industry_commerce_gross_multiplier AS calc_industry_net_per_capita,
-             b.commerce_net_per_capita * b.calc_industry_commerce_gross_multiplier AS calc_commerce_net_per_capita,
+             b.commerce_net_per_capita * b.calc_industry_commerce_gross_multiplier
+               * b.calc_commerce_profit_multiplier AS calc_commerce_net_per_capita,
              (5000000 + b.gmh_multiplier * b.calc_habitable_zones * 18000000
                 * (1 + CASE WHEN b.calc_dense_residential_zones_enabled THEN 0.2::numeric ELSE 0::numeric END
-                     + CASE WHEN b.calc_social_integration_pact_enabled THEN 0.2::numeric ELSE 0::numeric END)) AS calc_population_floor,
+                     + CASE WHEN b.calc_social_integration_pact_enabled THEN 0.2::numeric ELSE 0::numeric END))
+               * b.calc_cohesion_population_multiplier AS calc_population_floor,
              (20000000 + b.calc_industrial_zones * 20000000 * b.calc_industrial_housing_multiplier) AS calc_industrial_population_cap,
              (5000000 + b.calc_commercial_zones * 30000000) AS calc_commercial_population_cap
       FROM base b
+    ), production_metrics AS (
+      SELECT e.*,
+             (1 + SQRT(GREATEST(
+               e.calc_industrial_population_cap / NULLIF(e.calc_population_floor * 0.8, 0) - 1,
+               0
+             )) / 3) AS calc_industrial_partial_multiplier,
+             (1 + SQRT(GREATEST(
+               e.calc_commercial_population_cap / NULLIF(e.calc_population_floor * 0.8, 0) - 1,
+               0
+             )) / 3) AS calc_commercial_partial_multiplier,
+             (
+               LEAST(e.calc_population_floor * 0.8, e.calc_industrial_population_cap)
+               * 20 * e.calc_industry_productivity_multiplier * 3
+               * (1 + SQRT(GREATEST(
+                   e.calc_industrial_population_cap / NULLIF(e.calc_population_floor * 0.8, 0) - 1,
+                   0
+                 )) / 3)
+             ) / 1000000::numeric AS calc_industry_material_productivity,
+             (
+               LEAST(e.calc_population_floor * 0.8, e.calc_commercial_population_cap)
+               * 30
+               * (1 + SQRT(GREATEST(
+                   e.calc_commercial_population_cap / NULLIF(e.calc_population_floor * 0.8, 0) - 1,
+                   0
+                 )) / 3)
+             ) / 1000000::numeric AS calc_commerce_commodities_productivity,
+             ((1200 + 15 * 400) * (1 + e.calc_commercial_zones))::numeric AS calc_commerce_commodities_max,
+             ((400 + 5 * 400) * (1 + e.calc_industrial_zones))::numeric AS calc_industrial_reserve_capacity_mt,
+             FLOOR(1000000::numeric * POWER(
+               GREATEST(
+                 LEAST(e.calc_population_floor * 0.8, e.calc_industrial_population_cap)
+                   * 20 * e.calc_industry_productivity_multiplier * 3
+                   * (1 + SQRT(GREATEST(
+                       e.calc_industrial_population_cap / NULLIF(e.calc_population_floor * 0.8, 0) - 1,
+                       0
+                     )) / 3) / 1000000::numeric,
+                 0
+               ) / 132.5::numeric,
+               1 / 1.3::numeric
+             ))::numeric AS calc_industry_material_soldier_equivalent,
+             FLOOR(1000000::numeric * POWER(
+               GREATEST((400 + 5 * 400) * (1 + e.calc_industrial_zones), 0) / 132.5::numeric,
+               1 / 1.3::numeric
+             ))::numeric AS calc_industrial_reserve_max_soldiers
+      FROM economics e
     ), scenario_values AS (
       -- Les scénarios mono-branche investissent toute la population retenue par le multiplicateur économique.
       SELECT e.*,
@@ -163,7 +218,7 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
              ROUND(e.calc_economic_population * e.calc_agriculture_net_per_capita / 1000000000, 1) AS calc_agriculture_scenario_billion,
              ROUND(LEAST(e.calc_economic_population, e.calc_industrial_population_cap) * e.calc_industry_net_per_capita / 1000000000, 1) AS calc_industry_scenario_billion,
              ROUND(LEAST(e.calc_economic_population, e.calc_commercial_population_cap) * e.calc_commerce_net_per_capita / 1000000000, 1) AS calc_commerce_scenario_billion
-      FROM economics e
+      FROM production_metrics e
     ), mixed_values AS (
       SELECT v.*,
              ROUND((
@@ -203,12 +258,20 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
                  * (10 + POWER(e.calc_population_after_20pct_floor_move::numeric, 0.7) / 2050)
              ) AS calc_projected_education_cost
       FROM economic_max e
+    ), research_adjusted AS (
+      SELECT p.*,
+             (p.total_tech_points + 50::numeric * p.calc_estimated_tech_sup_level) AS calc_total_tech_points,
+             ROUND(
+               (p.total_tech_points + 50::numeric * p.calc_estimated_tech_sup_level)
+               / NULLIF(p.seniority_turns, 0), 1
+             ) AS calc_tech_profitability
+      FROM projected_cost p
     ), personalized AS (
       SELECT p.*,
              (p.research_points * p.science_wonder_multiplier * p.calc_budget_productivity_multiplier
                 - p.education_cost) AS calc_next_turn_tech_production,
              ROUND(
-               (p.total_tech_points
+               (p.calc_total_tech_points
                  + p.research_points * p.science_wonder_multiplier * p.calc_budget_productivity_multiplier
                  - p.education_cost
                ) / (p.seniority_turns + 1), 1
@@ -224,7 +287,7 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
                  AND p.calc_max_economic_potential_billion >= 0
                THEN ROUND(
                  (
-                   p.total_tech_points + (
+                   p.calc_total_tech_points + (
                      p.research_points * p.science_wonder_multiplier * p.calc_budget_productivity_multiplier
                      - p.calc_projected_education_cost
                    )
@@ -249,10 +312,15 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
                WHEN p.calc_agriculture_scenario_billion = p.calc_max_economic_potential_billion THEN 'Agriculture'
                ELSE NULL
              END AS calc_economic_best_scenario
-      FROM projected_cost p
+      FROM research_adjusted p
     ), ranked AS (
       SELECT p.*,
-             RANK() OVER (PARTITION BY p.game_id, p.game_turn ORDER BY p.calc_projected_profitability DESC) AS calc_projected_profitability_rank,
+             CASE WHEN p.calc_tech_profitability IS NULL THEN NULL::bigint
+                  ELSE RANK() OVER (PARTITION BY p.game_id, p.game_turn ORDER BY p.calc_tech_profitability DESC NULLS LAST)
+             END AS calc_tech_profitability_rank,
+             CASE WHEN p.calc_projected_profitability IS NULL THEN NULL::bigint
+                  ELSE RANK() OVER (PARTITION BY p.game_id, p.game_turn ORDER BY p.calc_projected_profitability DESC NULLS LAST)
+             END AS calc_projected_profitability_rank,
              CASE WHEN p.calc_profitability_10_turns IS NULL THEN NULL
                   ELSE RANK() OVER (PARTITION BY p.game_id, p.game_turn ORDER BY p.calc_profitability_10_turns DESC NULLS LAST)
              END AS calc_profitability_10_turn_rank,
@@ -273,6 +341,24 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
       calc_total_zones,
       calc_industrial_zones,
       calc_commercial_zones,
+      calc_agricultural_zones_pct,
+      calc_habitable_zones_pct,
+      calc_industrial_zones_pct,
+      calc_commercial_zones_pct,
+      calc_tech_sup_cohesion_level,
+      calc_tech_sup_productivity_level,
+      calc_tech_sup_profit_level,
+      calc_cohesion_population_multiplier,
+      calc_industry_productivity_multiplier,
+      calc_commerce_profit_multiplier,
+      calc_industrial_partial_multiplier,
+      calc_commercial_partial_multiplier,
+      calc_industry_material_productivity,
+      calc_commerce_commodities_productivity,
+      calc_commerce_commodities_max,
+      calc_industrial_reserve_capacity_mt,
+      calc_industry_material_soldier_equivalent,
+      calc_industrial_reserve_max_soldiers,
       calc_budget_200_enabled,
       calc_dense_residential_zones_enabled,
       calc_social_integration_pact_enabled,
@@ -287,6 +373,7 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
       calc_budget_productivity_multiplier,
       calc_next_turn_tech_production,
       calc_projected_profitability,
+      calc_tech_profitability_rank,
       calc_projected_profitability_rank,
       calc_research_budget_estimate_billion,
       calc_scenario_id,
@@ -310,6 +397,9 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
       calc_max_economic_potential_billion,
       calc_profitability_10_turns,
       calc_profitability_10_turn_rank,
+      calc_estimated_tech_sup_level,
+      calc_total_tech_points,
+      calc_tech_profitability,
       calc_economic_potential_rank,
       calc_economic_best_scenario,
       calc_population_after_20pct_floor_move,
@@ -343,14 +433,43 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
       player_name: row.player_name,
       total_zones: calc_total_zones,
       scenario_id: calc_scenario_id,
+      total_tech_points: calc_total_tech_points,
+      tech_profitability: calc_tech_profitability,
+      estimated_tech_sup_level: calc_estimated_tech_sup_level,
+      tech_progress_score: 10 * (
+        Number(row.agriculture_tech ?? 0)
+        + 2 * Number(row.industry_tech ?? 0)
+        + 3 * Number(row.commerce_tech ?? 0)
+        + 5 * Number(calc_estimated_tech_sup_level ?? 0)
+      ),
+      player_happiness: row.player_happiness ?? row.happiness ?? null,
       budget_200_enabled: calc_budget_200_enabled,
       budget_productivity_multiplier: calc_budget_productivity_multiplier,
       next_turn_tech_production: calc_next_turn_tech_production,
       projected_profitability: calc_projected_profitability,
+      profitability_rank: calc_tech_profitability_rank,
       projected_profitability_rank: calc_projected_profitability_rank,
       agricultural_zones: calc_agricultural_zones,
       habitable_zones: calc_habitable_zones,
       industrial_zones: calc_industrial_zones,
+      agricultural_zones_pct: calc_agricultural_zones_pct,
+      habitable_zones_pct: calc_habitable_zones_pct,
+      industrial_zones_pct: calc_industrial_zones_pct,
+      commercial_zones_pct: calc_commercial_zones_pct,
+      tech_sup_cohesion_level: calc_tech_sup_cohesion_level,
+      tech_sup_productivity_level: calc_tech_sup_productivity_level,
+      tech_sup_profit_level: calc_tech_sup_profit_level,
+      cohesion_population_multiplier: calc_cohesion_population_multiplier,
+      industry_productivity_multiplier: calc_industry_productivity_multiplier,
+      commerce_profit_multiplier: calc_commerce_profit_multiplier,
+      industrial_partial_multiplier: calc_industrial_partial_multiplier,
+      commercial_partial_multiplier: calc_commercial_partial_multiplier,
+      industry_material_productivity: calc_industry_material_productivity,
+      industry_material_soldier_equivalent: calc_industry_material_soldier_equivalent,
+      industrial_reserve_capacity_mt: calc_industrial_reserve_capacity_mt,
+      industrial_reserve_max_soldiers: calc_industrial_reserve_max_soldiers,
+      commerce_commodities_productivity: calc_commerce_commodities_productivity,
+      commerce_commodities_max: calc_commerce_commodities_max,
       commercial_zones: calc_commercial_zones,
       dense_residential_zones_enabled: calc_dense_residential_zones_enabled,
       social_integration_pact_enabled: calc_social_integration_pact_enabled,
@@ -460,8 +579,36 @@ export async function getPlayerHistory(userId: string, playerId: number, scenari
     );
     if (!access.length) throw Object.assign(new Error("Scénario introuvable pour cet utilisateur."), { statusCode: 403 });
   }
-  const personalizedRows = await getDashboardRows(userId, undefined, true, playerId, scenarioId);
-  const personalizedByTurn = new Map(personalizedRows.map((row) => [`${String(row.game_id)}:${String(row.game_turn)}`, row]));
+  // Le classement historique du progrès technologique doit comparer le joueur à
+  // tous les pays du même tour. On récupère donc les lignes personnalisées du
+  // scénario pour tous les joueurs, puis on conserve ici les lignes du joueur demandé.
+  const allPersonalizedRows = await getDashboardRows(userId, undefined, true, undefined, scenarioId);
+  const personalizedByTurn = new Map(allPersonalizedRows
+    .filter((row) => String(row.player_id) === String(playerId))
+    .map((row) => [`${String(row.game_id)}:${String(row.game_turn)}`, row]));
+
+  const progressByTurn = new Map<string, Array<{ playerId: string; score: number }>>();
+  for (const row of allPersonalizedRows) {
+    const score = Number(row.tech_progress_score);
+    if (!Number.isFinite(score)) continue;
+    const key = `${String(row.game_id)}:${String(row.game_turn)}`;
+    const scores = progressByTurn.get(key) ?? [];
+    scores.push({ playerId: String(row.player_id), score });
+    progressByTurn.set(key, scores);
+  }
+  const progressRanksByTurn = new Map<string, Map<string, number>>();
+  for (const [key, scores] of progressByTurn) {
+    scores.sort((a, b) => b.score - a.score);
+    const ranks = new Map<string, number>();
+    let rank = 0;
+    let previousScore: number | null = null;
+    scores.forEach((entry, index) => {
+      if (index === 0 || entry.score !== previousScore) rank = index + 1;
+      ranks.set(entry.playerId, rank);
+      previousScore = entry.score;
+    });
+    progressRanksByTurn.set(key, ranks);
+  }
   const historyRows = await query(
     `SELECT history.*,
             state.research_budget_estimate_billion AS snapshot_research_budget_estimate_billion,
@@ -495,10 +642,13 @@ export async function getPlayerHistory(userId: string, playerId: number, scenari
     // Ne plus exposer les anciennes séries économiques conservées dans la vue historique.
     delete history.mixed_commerce_industry_scenario_billion;
     delete history.military_mixed_scenario_billion;
-    const personalized = personalizedByTurn.get(`${String(row.game_id)}:${String(row.game_turn)}`);
+    const turnKey = `${String(row.game_id)}:${String(row.game_turn)}`;
+    const personalized = personalizedByTurn.get(turnKey);
     return {
       ...history,
       ...(personalized ?? {}),
+      tech_progress_score: personalized?.tech_progress_score ?? null,
+      tech_progress_rank: progressRanksByTurn.get(turnKey)?.get(String(playerId)) ?? null,
       // Ces champs sont des données Anathas observées, pas des sorties recalculées.
       population: row.population,
       agriculture_tech: row.agriculture_tech,

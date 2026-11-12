@@ -242,3 +242,8 @@
   background: rgba(38, 59, 99, 0.22);
   border-color: #435f98;
 }
+
+.field-note--warning {
+  color: #e7bb70;
+  font-weight: 600;
+}

@@ -106,10 +106,13 @@ export default {
 
     await ensureApiServer(env);
     const { withFreshPool } = await import("./db.js");
+    const { runWithWorkerExecutionContext } = await import("./worker-context.js");
 
     // API Cloudflare directe et documentée : elle route la requête Worker
     // vers le serveur Node/Express qui écoute sur API_PORT.
-    return withFreshPool(() => handleAsNodeRequest(API_PORT, request));
+    return runWithWorkerExecutionContext(_ctx, () =>
+      withFreshPool(() => handleAsNodeRequest(API_PORT, request)),
+    );
   },
 
   async scheduled(_controller: WorkerScheduledController, env: CloudflareEnv, _ctx: WorkerExecutionContext): Promise<void> {

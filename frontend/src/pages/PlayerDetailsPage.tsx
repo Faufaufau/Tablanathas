@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Save, UserRound, SlidersHorizontal } from 'lucide-react'
-import { getPlayerDetails, savePlayerOverrides, type PersonalSettings, type PlayerDetailResponse, type UserScenario } from '../api/config'
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { Save, UserRound, SlidersHorizontal, RotateCcw } from 'lucide-react'
+import { getPlayerDetails, savePlayerSettings, savePlayerCountryNote, type PersonalSettings, type PlayerDetailResponse, type UserScenario } from '../api/config'
 import { getPlayerHistory } from '../api/dashboard'
 import type { DashboardPlayer } from '../types/dashboard'
 import type { PlayerHistoryPoint } from '../types/history'
 import PlayerHistoryCharts from '../components/PlayerHistoryCharts'
-import { formatNumber } from '../utils/numberFormat'
+import { formatFixedNumber, formatNumber } from '../utils/numberFormat'
 
 function value(input: unknown, suffix = ''): string {
   if (input === null || input === undefined || input === '') return '—'
@@ -133,11 +133,152 @@ function renderDescriptionValue(input: unknown, keyPrefix = 'description'): Reac
     ))}</dl>
   }
   if (typeof input === 'string') {
+    if (/<\/?[a-z][\s\S]*>/i.test(input)) return renderDescriptionHtml(input)
     const lines = input.split(/\r?\n/).filter((line) => line.length > 0)
     if (lines.length > 1) return <div className="raw-description-text">{lines.map((line, index) => <p key={`${keyPrefix}-${index}`}>{line}</p>)}</div>
     return input || '—'
   }
   return String(input)
+}
+
+function safeDescriptionColor(input: string | null): string | undefined {
+  const value = input?.trim() ?? ''
+  if (!value) return undefined
+  return /^(#[0-9a-f]{3,8}|[a-z]{3,24}|rgba?\([\d\s.,%]+\)|hsla?\([\d\s.,%deg]+\))$/i.test(value)
+    ? value
+    : undefined
+}
+
+function descriptionElementStyle(element: HTMLElement): CSSProperties | undefined {
+  const style: CSSProperties = {}
+  const source = element.getAttribute('style') ?? ''
+  const declarations = new Map<string, string>()
+  for (const declaration of source.split(';')) {
+    const separator = declaration.indexOf(':')
+    if (separator <= 0) continue
+    declarations.set(declaration.slice(0, separator).trim().toLowerCase(), declaration.slice(separator + 1).trim())
+  }
+
+  const color = safeDescriptionColor(element.getAttribute('color') ?? declarations.get('color') ?? null)
+  const backgroundColor = safeDescriptionColor(declarations.get('background-color') ?? null)
+  if (color) style.color = color
+  if (backgroundColor) style.backgroundColor = backgroundColor
+
+  const textAlign = declarations.get('text-align')
+  if (textAlign && ['left', 'center', 'right', 'justify'].includes(textAlign.toLowerCase())) {
+    style.textAlign = textAlign.toLowerCase() as CSSProperties['textAlign']
+  }
+  const fontSize = declarations.get('font-size')
+  if (fontSize && /^(?:\d{1,2}(?:\.\d+)?)(?:px|pt|em|rem|%)$/i.test(fontSize)) style.fontSize = fontSize
+  const fontWeight = declarations.get('font-weight')
+  if (fontWeight && (/^(?:normal|bold)$/i.test(fontWeight) || /^[1-9]00$/.test(fontWeight))) style.fontWeight = fontWeight as CSSProperties['fontWeight']
+  const fontStyle = declarations.get('font-style')
+  if (fontStyle && /^(?:normal|italic|oblique)$/i.test(fontStyle)) style.fontStyle = fontStyle as CSSProperties['fontStyle']
+  const textDecoration = declarations.get('text-decoration')
+  if (textDecoration && /^(?:none|underline|line-through|overline)$/i.test(textDecoration)) style.textDecoration = textDecoration as CSSProperties['textDecoration']
+
+  const classes = element.classList
+  if (classes.contains('ql-align-center')) style.textAlign = 'center'
+  else if (classes.contains('ql-align-right')) style.textAlign = 'right'
+  else if (classes.contains('ql-align-justify')) style.textAlign = 'justify'
+  else if (classes.contains('ql-align-left')) style.textAlign = 'left'
+
+  if (classes.contains('ql-size-small')) style.fontSize ??= '0.78em'
+  else if (classes.contains('ql-size-large')) style.fontSize ??= '1.35em'
+  else if (classes.contains('ql-size-huge')) style.fontSize ??= '1.8em'
+
+  if (classes.contains('ql-font-serif')) style.fontFamily = 'Georgia, "Times New Roman", serif'
+  else if (classes.contains('ql-font-monospace')) style.fontFamily = 'ui-monospace, "Courier New", monospace'
+  else if (classes.contains('ql-font-sans-serif')) style.fontFamily = 'Arial, sans-serif'
+
+  const indent = [...classes].map((name) => name.match(/^ql-indent-([1-8])$/)).find(Boolean)
+  if (indent?.[1]) style.marginLeft = `${Number(indent[1]) * 1.5}rem`
+
+  if (element.tagName.toLowerCase() === 'font') {
+    const sizes: Record<string, string> = { '1': '0.78em', '2': '0.88em', '3': '0.96em', '4': '1em', '5': '1.2em', '6': '1.45em', '7': '1.8em' }
+    const legacySize = element.getAttribute('size')
+    if (legacySize && sizes[legacySize]) style.fontSize ??= sizes[legacySize]
+  }
+
+  return Object.keys(style).length ? style : undefined
+}
+
+function renderDescriptionHtmlNode(node: Node, key: string): ReactNode {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? ''
+  if (node.nodeType !== Node.ELEMENT_NODE) return null
+
+  const element = node as HTMLElement
+  const tag = element.tagName.toLowerCase()
+  const style = descriptionElementStyle(element)
+  const children = Array.from(element.childNodes).map((child, index) => renderDescriptionHtmlNode(child, `${key}-${index}`))
+
+  switch (tag) {
+    case 'br': return <br key={key} />
+    case 'hr': return <hr key={key} />
+    case 'b': case 'strong': return <strong key={key} style={style}>{children}</strong>
+    case 'i': case 'em': return <em key={key} style={style}>{children}</em>
+    case 'u': return <u key={key} style={style}>{children}</u>
+    case 's': case 'strike': case 'del': return <s key={key} style={style}>{children}</s>
+    case 'p': return <p key={key} style={style}>{children}</p>
+    case 'div': return <div key={key} style={style}>{children}</div>
+    case 'center': return <div key={key} style={{ ...style, textAlign: 'center' }}>{children}</div>
+    case 'span': case 'font': return <span key={key} style={style}>{children}</span>
+    case 'small': return <small key={key} style={style}>{children}</small>
+    case 'big': return <span key={key} className="raw-description-big" style={style}>{children}</span>
+    case 'sup': return <sup key={key} style={style}>{children}</sup>
+    case 'sub': return <sub key={key} style={style}>{children}</sub>
+    case 'ul': return <ul key={key} style={style}>{children}</ul>
+    case 'ol': return <ol key={key} style={style}>{children}</ol>
+    case 'li': return <li key={key} style={style}>{children}</li>
+    case 'h1': return <h3 key={key} style={style}>{children}</h3>
+    case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': return <h4 key={key} style={style}>{children}</h4>
+    case 'blockquote': return <blockquote key={key} style={style}>{children}</blockquote>
+    case 'code': return <code key={key} style={style}>{children}</code>
+    case 'pre': return <pre key={key} style={style}>{children}</pre>
+    case 'table': return <table key={key} style={style}>{children}</table>
+    case 'thead': return <thead key={key}>{children}</thead>
+    case 'tbody': return <tbody key={key}>{children}</tbody>
+    case 'tr': return <tr key={key}>{children}</tr>
+    case 'td': return <td key={key} style={style}>{children}</td>
+    case 'th': return <th key={key} style={style}>{children}</th>
+    case 'img': {
+      const source = element.getAttribute('src') ?? ''
+      try {
+        const parsed = new URL(source, window.location.origin)
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          const widthAttribute = element.getAttribute('width')?.trim() ?? ''
+          const pixelWidth = widthAttribute.match(/^([1-9]\d{0,3})(?:px)?$/i)
+          const percentWidth = widthAttribute.match(/^([1-9]?\d|100)%$/)
+          const width = pixelWidth ? `${pixelWidth[1]}px` : percentWidth ? `${percentWidth[1]}%` : undefined
+          return <img key={key} src={parsed.href} alt={element.getAttribute('alt') ?? ''} title={element.getAttribute('title') ?? undefined} loading="lazy" referrerPolicy="no-referrer" style={{ display: 'block', maxWidth: '100%', height: 'auto', margin: '.5rem auto', ...(width ? { width } : {}) }} />
+        }
+      } catch {
+        // Les images sans URL HTTP(S) valide sont ignorées.
+      }
+      return null
+    }
+    case 'script': case 'style': case 'iframe': case 'object': case 'embed': return null
+    case 'a': {
+      const href = element.getAttribute('href') ?? ''
+      try {
+        const parsed = new URL(href, window.location.origin)
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return <a key={key} href={parsed.href} target="_blank" rel="noopener noreferrer" style={style}>{children}</a>
+        }
+      } catch {
+        // Un lien invalide ou un protocole non web est rendu comme du texte.
+      }
+      return <>{children}</>
+    }
+    // Les balises non autorisées (script, iframe, object, styles, etc.) sont
+    // supprimées, mais leur texte utile reste visible.
+    default: return <>{children}</>
+  }
+}
+
+function renderDescriptionHtml(input: string): ReactNode {
+  const parsed = new DOMParser().parseFromString(input, 'text/html')
+  return Array.from(parsed.body.childNodes).map((node, index) => renderDescriptionHtmlNode(node, `html-${index}`))
 }
 
 function readableDescription(input: unknown): ReactNode {
@@ -146,8 +287,9 @@ function readableDescription(input: unknown): ReactNode {
       const parsed: unknown = JSON.parse(input)
       if (parsed !== null && typeof parsed === 'object') return renderDescriptionValue(parsed)
     } catch {
-      // La description n'est pas du JSON : elle sera affichée comme du texte lisible.
+      // La description n'est pas du JSON : on vérifie ensuite si elle contient du HTML.
     }
+    if (/<\/?[a-z][\s\S]*>/i.test(input)) return renderDescriptionHtml(input)
     return renderDescriptionValue(input)
   }
   return renderDescriptionValue(input)
@@ -180,9 +322,24 @@ function educationRatio(input: unknown): string {
     : String(input)
 }
 
-type Assumptions = { agricultural_zones: string; habitable_zones: string; industrial_zones: string; commercial_zones: string; budget_200_enabled: boolean; dense_residential_zones_enabled: boolean; social_integration_pact_enabled: boolean; reduced_holidays_enabled: boolean; forest_exploitation_enabled: boolean; industrial_zone_housing_enabled: boolean }
+type Assumptions = {
+  agricultural_zones: string
+  habitable_zones: string
+  industrial_zones: string
+  commercial_zones: string
+  tech_sup_cohesion_level: string
+  tech_sup_productivity_level: string
+  tech_sup_profit_level: string
+  budget_200_enabled: boolean
+  dense_residential_zones_enabled: boolean
+  social_integration_pact_enabled: boolean
+  reduced_holidays_enabled: boolean
+  forest_exploitation_enabled: boolean
+  industrial_zone_housing_enabled: boolean
+}
 
 type ZoneCountKey = 'habitable_zones' | 'agricultural_zones' | 'industrial_zones' | 'commercial_zones'
+type ZonePercentageKey = 'habitable_zones_pct' | 'agricultural_zones_pct' | 'industrial_zones_pct' | 'commercial_zones_pct'
 const zoneCountKeys: ZoneCountKey[] = ['habitable_zones', 'agricultural_zones', 'industrial_zones', 'commercial_zones']
 
 function availableZoneCount(detail: PlayerDetailResponse): number {
@@ -195,54 +352,123 @@ function availableZoneCount(detail: PlayerDetailResponse): number {
   return Number.isFinite(storedTotal) && storedTotal >= 0 ? Math.floor(storedTotal) : 0
 }
 
-function defaultZoneCounts(total: number, settings: PersonalSettings | null | undefined): Record<ZoneCountKey, number> {
-  const percentages: Record<ZoneCountKey, number> = {
-    habitable_zones: Number(settings?.default_habitable_zones_pct ?? 40),
-    agricultural_zones: Number(settings?.default_agricultural_zones_pct ?? 10),
-    industrial_zones: Number(settings?.default_industrial_zones_pct ?? 20),
-    commercial_zones: Number(settings?.default_commercial_zones_pct ?? 30),
+function defaultZonePercentages(settings: PersonalSettings | null | undefined): Record<ZonePercentageKey, number> {
+  return {
+    agricultural_zones_pct: Number(settings?.default_agricultural_zones_pct ?? 10),
+    habitable_zones_pct: Number(settings?.default_habitable_zones_pct ?? 40),
+    industrial_zones_pct: Number(settings?.default_industrial_zones_pct ?? 20),
+    commercial_zones_pct: Number(settings?.default_commercial_zones_pct ?? 30),
   }
-  const counts = {} as Record<ZoneCountKey, number>
-  let remaining = Math.max(0, total)
-  // Arrondi au plus proche, puis plafonnement séquentiel pour absorber les éventuels dépassements d'arrondi.
-  for (const key of zoneCountKeys) {
-    const raw = Math.max(0, Math.round(Math.max(0, percentages[key]) * total / 100))
-    counts[key] = Math.min(raw, remaining)
-    remaining -= counts[key]
-  }
-  return counts
 }
 
-function fitZoneCountsToTotal(values: Record<ZoneCountKey, unknown>, total: number): Record<ZoneCountKey, number> {
-  const counts = {} as Record<ZoneCountKey, number>
-  let remaining = Math.max(0, total)
-  for (const key of zoneCountKeys) {
-    const parsed = Number(values[key])
-    const requested = Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0
-    counts[key] = Math.min(requested, remaining)
-    remaining -= counts[key]
+function effectiveZonePercentages(
+  settings: PersonalSettings | null | undefined,
+  playerSettings: PlayerDetailResponse['player_settings'],
+): Record<ZonePercentageKey, number> {
+  const defaults = defaultZonePercentages(settings)
+  return {
+    agricultural_zones_pct: Number(playerSettings?.agricultural_zones_pct ?? defaults.agricultural_zones_pct),
+    habitable_zones_pct: Number(playerSettings?.habitable_zones_pct ?? defaults.habitable_zones_pct),
+    industrial_zones_pct: Number(playerSettings?.industrial_zones_pct ?? defaults.industrial_zones_pct),
+    commercial_zones_pct: Number(playerSettings?.commercial_zones_pct ?? defaults.commercial_zones_pct),
   }
-  return counts
+}
+
+// Même ordre et mêmes arrondis que les CTE SQL : habitables, agricoles,
+// industrielles, puis commerciales. Les zones restantes ne sont pas affectées.
+function allocateZonesFromPercentages(total: number, percentages: Record<ZonePercentageKey, unknown>): Record<ZoneCountKey, number> {
+  const allocation = {} as Record<ZoneCountKey, number>
+  const percentageByCount: Record<ZoneCountKey, ZonePercentageKey> = {
+    habitable_zones: 'habitable_zones_pct',
+    agricultural_zones: 'agricultural_zones_pct',
+    industrial_zones: 'industrial_zones_pct',
+    commercial_zones: 'commercial_zones_pct',
+  }
+  let remaining = Math.max(0, Math.floor(total))
+  for (const key of zoneCountKeys) {
+    const raw = Number(String(percentages[percentageByCount[key]] ?? 0).replace(',', '.'))
+    const percentage = Number.isFinite(raw) ? Math.max(0, raw) : 0
+    const requested = Math.max(0, Math.round(Math.max(0, total) * percentage / 100))
+    allocation[key] = Math.min(remaining, requested)
+    remaining -= allocation[key]
+  }
+  return allocation
+}
+
+function assumptionsFromDetail(detail: PlayerDetailResponse): Assumptions {
+  const percentages = effectiveZonePercentages(detail.settings, detail.player_settings)
+  const allocation = allocateZonesFromPercentages(availableZoneCount(detail), percentages)
+  const saved = detail.player_settings
+  return {
+    agricultural_zones: String(allocation.agricultural_zones),
+    habitable_zones: String(allocation.habitable_zones),
+    industrial_zones: String(allocation.industrial_zones),
+    commercial_zones: String(allocation.commercial_zones),
+    tech_sup_cohesion_level: String(saved?.tech_sup_cohesion_level ?? 0),
+    tech_sup_productivity_level: String(saved?.tech_sup_productivity_level ?? 0),
+    tech_sup_profit_level: String(saved?.tech_sup_profit_level ?? 0),
+    budget_200_enabled: Boolean(saved?.budget_200_enabled ?? detail.settings?.default_budget_200_enabled ?? false),
+    dense_residential_zones_enabled: Boolean(saved?.dense_residential_zones_enabled ?? detail.settings?.default_dense_residential_zones_enabled ?? true),
+    social_integration_pact_enabled: Boolean(saved?.social_integration_pact_enabled ?? detail.settings?.default_social_integration_pact_enabled ?? false),
+    reduced_holidays_enabled: Boolean(saved?.reduced_holidays_enabled ?? detail.settings?.default_reduced_holidays_enabled ?? false),
+    forest_exploitation_enabled: Boolean(saved?.forest_exploitation_enabled ?? detail.settings?.default_forest_exploitation_enabled ?? false),
+    industrial_zone_housing_enabled: Boolean(saved?.industrial_zone_housing_enabled ?? detail.settings?.default_industrial_zone_housing_enabled ?? false),
+  }
+}
+
+function soldierEquivalentFromIndustrialMt(input: unknown): number | null {
+  if (input === null || input === undefined || input === '') return null
+  const mt = Number(input)
+  if (!Number.isFinite(mt) || mt < 0) return null
+  // Inversion du coût cumulé d'engagement avec Y = 0, comme dans la feuille Tech sup.
+  return Math.max(0, Math.floor(1_000_000 * Math.pow(mt / 132.5, 1 / 1.3)))
+}
+
+function industrialCapacityDisplay(mtInput: unknown, soldiersInput?: unknown): ReactNode {
+  if (mtInput === null || mtInput === undefined || mtInput === '') return '—'
+  const mt = Number(mtInput)
+  if (!Number.isFinite(mt)) return String(mtInput)
+  const soldiers = soldiersInput === null || soldiersInput === undefined || soldiersInput === ''
+    ? soldierEquivalentFromIndustrialMt(mt)
+    : Number(soldiersInput)
+  const soldierLabel = soldiers === null || soldiers === undefined || !Number.isFinite(soldiers)
+    ? '—'
+    : `${formatFixedNumber(soldiers / 1_000_000, 1)}M Soldats`
+  return (
+    <span title="Équivalent théorique calculé avec 0 soldat déjà engagé (Y = 0).">
+      {formatFixedNumber(mt, 1)} Mt - {soldierLabel}
+    </span>
+  )
 }
 
 function DetailsLoadingSkeleton() {
   return (
-    <section className="details-loading" role="status" aria-live="polite" aria-label="Chargement des données du joueur" aria-busy="true">
+    <section
+      className="details-loading"
+      role="status"
+      aria-live="polite"
+      aria-label="Chargement des données du joueur"
+      aria-busy="true"
+    >
       <div className="details-loading__status">
         <span className="details-loading__spinner" aria-hidden="true" />
         <div>
           <strong>Préparation de la fiche…</strong>
-          <p>Chargement des données, des hypothèses et de l’historique.</p>
+          <p>Chargement des données, des paramètres et de l’historique.</p>
         </div>
       </div>
       <div className="details-loading__grid">
         <div className="details-loading__card">
           <span className="details-loading__line details-loading__line--heading" />
-          {Array.from({ length: 5 }, (_, index) => <span className="details-loading__line" key={`basic-${index}`} />)}
+          {Array.from({ length: 5 }, (_, index) => (
+            <span className="details-loading__line" key={`basic-${index}`} />
+          ))}
         </div>
         <div className="details-loading__card">
           <span className="details-loading__line details-loading__line--heading" />
-          {Array.from({ length: 5 }, (_, index) => <span className="details-loading__line" key={`economy-${index}`} />)}
+          {Array.from({ length: 5 }, (_, index) => (
+            <span className="details-loading__line" key={`economy-${index}`} />
+          ))}
         </div>
       </div>
       <div className="details-loading__card details-loading__card--wide">
@@ -267,7 +493,7 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
   const [selectedTurn, setSelectedTurn] = useState('')
   const [detail, setDetail] = useState<PlayerDetailResponse | null>(null)
   const scenarioId = selectedScenarioId
-  const [assumptions, setAssumptions] = useState<Assumptions>({ agricultural_zones: '0', habitable_zones: '0', industrial_zones: '0', commercial_zones: '0', budget_200_enabled: false, dense_residential_zones_enabled: true, social_integration_pact_enabled: false, reduced_holidays_enabled: false, forest_exploitation_enabled: false, industrial_zone_housing_enabled: false })
+  const [assumptions, setAssumptions] = useState<Assumptions>({ agricultural_zones: '0', habitable_zones: '0', industrial_zones: '0', commercial_zones: '0', tech_sup_cohesion_level: '0', tech_sup_productivity_level: '0', tech_sup_profit_level: '0', budget_200_enabled: false, dense_residential_zones_enabled: true, social_integration_pact_enabled: false, reduced_holidays_enabled: false, forest_exploitation_enabled: false, industrial_zone_housing_enabled: false })
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [historyLoadedKey, setHistoryLoadedKey] = useState('')
@@ -275,6 +501,8 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
+  const [countryNote, setCountryNote] = useState('')
+  const [noteSaving, setNoteSaving] = useState(false)
 
   const historyRequestKey = selectedPlayerId ? `${selectedPlayerId}:${scenarioId || 'default'}` : ''
   const detailRequestKey = selectedPlayerId ? `${selectedPlayerId}:${selectedTurn || 'latest'}:${scenarioId || 'default'}` : ''
@@ -335,29 +563,15 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
     setDetail(null)
     setError(null)
     setSuccess(null)
-    getPlayerDetails(selectedPlayerId, selectedTurn ? Number(selectedTurn) : undefined, scenarioId || undefined, controller.signal).then((result) => {
+    const requestedTurn = selectedTurn ? Number(selectedTurn) : undefined
+    getPlayerDetails(selectedPlayerId, requestedTurn, scenarioId || undefined, controller.signal).then((result) => {
       if (controller.signal.aborted) return
+      if (requestedTurn !== undefined && Number(result.game_turn) !== requestedTurn) {
+        throw new Error(`La fiche reçue correspond au tour ${formatNumber(result.game_turn)}, pas au tour ${formatNumber(requestedTurn)} demandé.`)
+      }
       setDetail(result)
-      const availableZones = availableZoneCount(result)
-      const defaultZones = defaultZoneCounts(availableZones, result.settings)
-      const zoneCounts = fitZoneCountsToTotal({
-        habitable_zones: result.override?.habitable_zones ?? defaultZones.habitable_zones,
-        agricultural_zones: result.override?.agricultural_zones ?? defaultZones.agricultural_zones,
-        industrial_zones: result.override?.industrial_zones ?? defaultZones.industrial_zones,
-        commercial_zones: result.override?.commercial_zones ?? defaultZones.commercial_zones,
-      }, availableZones)
-      setAssumptions({
-        agricultural_zones: String(zoneCounts.agricultural_zones),
-        habitable_zones: String(zoneCounts.habitable_zones),
-        industrial_zones: String(zoneCounts.industrial_zones),
-        commercial_zones: String(zoneCounts.commercial_zones),
-        budget_200_enabled: Boolean(result.override?.budget_200_enabled ?? result.settings?.default_budget_200_enabled ?? false),
-        dense_residential_zones_enabled: Boolean(result.override?.dense_residential_zones_enabled ?? result.settings?.default_dense_residential_zones_enabled ?? true),
-        social_integration_pact_enabled: Boolean(result.override?.social_integration_pact_enabled ?? result.settings?.default_social_integration_pact_enabled ?? false),
-        reduced_holidays_enabled: Boolean(result.override?.reduced_holidays_enabled ?? result.settings?.default_reduced_holidays_enabled ?? false),
-        forest_exploitation_enabled: Boolean(result.override?.forest_exploitation_enabled ?? result.settings?.default_forest_exploitation_enabled ?? false),
-        industrial_zone_housing_enabled: Boolean(result.override?.industrial_zone_housing_enabled ?? result.settings?.default_industrial_zone_housing_enabled ?? false),
-      })
+      setAssumptions(assumptionsFromDetail(result))
+      setCountryNote(result.country_note ?? '')
     }).catch((err: unknown) => {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Impossible de charger la fiche du joueur.')
     }).finally(() => {
@@ -387,21 +601,90 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
 
   const selectedPlayer = players.find((player) => String(player.player_id) === selectedPlayerId)
   const selectedPlayerName = selectedPlayer?.player_name ?? String(detail?.snapshot?.country_name ?? `Joueur ${selectedPlayerId}`)
+  const alphabetizedPlayers = useMemo(
+    () => [...players].sort((a, b) =>
+      a.player_name.localeCompare(b.player_name, 'fr', { sensitivity: 'base', numeric: true })
+      || String(a.player_id).localeCompare(String(b.player_id)),
+    ),
+    [players],
+  )
   const orderedHistory = useMemo(() => [...history].sort((a, b) => Number(a.game_turn) - Number(b.game_turn)), [history])
   const snapshot = detail?.snapshot
   const player = detail?.player
   const availableZones = detail ? availableZoneCount(detail) : 0
-  const assumedZoneCount = zoneCountKeys.reduce((sum, key) => sum + Number(assumptions[key] || 0), 0)
-  const zoneCountsValid = zoneCountKeys.every((key) => /^\d+$/.test(assumptions[key]))
+  const zoneCounts: Record<ZoneCountKey, string> = {
+    habitable_zones: assumptions.habitable_zones,
+    agricultural_zones: assumptions.agricultural_zones,
+    industrial_zones: assumptions.industrial_zones,
+    commercial_zones: assumptions.commercial_zones,
+  }
+  const zoneValues = zoneCountKeys.map((key) => Number(zoneCounts[key]))
+  const assumedZoneCount = zoneValues.reduce((sum, item) => sum + (Number.isFinite(item) ? item : 0), 0)
+  const zoneCountsValid = zoneCountKeys.every((key) => /^\d+$/.test(zoneCounts[key]) && Number.isSafeInteger(Number(zoneCounts[key])))
     && assumedZoneCount <= availableZones
+  const techSupLevels = [assumptions.tech_sup_cohesion_level, assumptions.tech_sup_productivity_level, assumptions.tech_sup_profit_level]
+  const techSupLevelsValidFormat = techSupLevels.every((item) => /^\d+$/.test(item) && Number.isSafeInteger(Number(item)) && Number(item) <= 2_147_483_647)
+  const assignedTechSupTotal = techSupLevels.reduce((sum, item) => sum + (Number(item) || 0), 0)
+  const estimatedTechSupRaw = detail?.score_model?.tech_sup_level == null ? Number.NaN : Number(detail.score_model.tech_sup_level)
+  const estimatedTechSupTotal = Number.isFinite(estimatedTechSupRaw) ? Math.max(0, Math.floor(estimatedTechSupRaw)) : Number.NaN
+  const techSupLevelsValid = techSupLevelsValidFormat && Number.isFinite(estimatedTechSupTotal) && assignedTechSupTotal <= estimatedTechSupTotal
+  const selectedHistoryPoint = history.find((point) => Number(point.game_turn) === Number(selectedTurn || detail?.game_turn))
+  const dynamicPopulationFloor = (() => {
+    const gmhMultiplier = Number(selectedHistoryPoint?.gmh_multiplier)
+    if (!Number.isFinite(gmhMultiplier)) return null
+    const residentialZones = Math.max(0, Number(assumptions.habitable_zones) || 0)
+    const cohesionLevel = Math.max(0, Number(assumptions.tech_sup_cohesion_level) || 0)
+    const residentialLawMultiplier = 1
+      + (assumptions.dense_residential_zones_enabled ? 0.2 : 0)
+      + (assumptions.social_integration_pact_enabled ? 0.2 : 0)
+    const beforeCohesion = 5_000_000 + gmhMultiplier * residentialZones * 18_000_000 * residentialLawMultiplier
+    return Math.round(beforeCohesion * (1 + cohesionLevel / 100))
+  })()
+  const populationFloorDisplay = dynamicPopulationFloor === null ? '—' : formatNumber(dynamicPopulationFloor, { maximumFractionDigits: 0 })
+  const hasLocalZoneAllocation = zoneCountKeys.every((key) => {
+    const percentageKey = `${key}_pct` as ZonePercentageKey
+    return detail?.player_settings?.[percentageKey] !== null && detail?.player_settings?.[percentageKey] !== undefined
+  })
+  const settingsValid = zoneCountsValid && techSupLevelsValid
+
+  function maxZoneCountFor(key: ZoneCountKey): number {
+    const otherTotal = zoneCountKeys
+      .filter((item) => item !== key)
+      .reduce((sum, item) => sum + Math.max(0, Number(zoneCounts[item]) || 0), 0)
+    return Math.max(0, availableZones - otherTotal)
+  }
+
   function updateZoneCount(key: ZoneCountKey, rawValue: string) {
-    if (!detail) return
-    if (rawValue === '') { setAssumptions((current) => ({ ...current, [key]: '' })); return }
+    if (rawValue === '') {
+      setAssumptions((current) => ({ ...current, [key]: '' }))
+      return
+    }
     const parsed = Number(rawValue)
     if (!Number.isFinite(parsed)) return
-    const otherTotal = zoneCountKeys.filter((item) => item !== key).reduce((sum, item) => sum + Math.max(0, Number(assumptions[item]) || 0), 0)
-    const maxForField = Math.max(0, availableZones - otherTotal)
-    const next = Math.min(maxForField, Math.max(0, Math.floor(parsed)))
+    const otherTotal = zoneCountKeys
+      .filter((item) => item !== key)
+      .reduce((sum, item) => sum + Math.max(0, Number(assumptions[item]) || 0), 0)
+    const next = Math.min(Math.max(0, availableZones - otherTotal), Math.max(0, Math.floor(parsed)))
+    setAssumptions((current) => ({ ...current, [key]: String(next) }))
+  }
+
+  function maxTechSupLevelFor(key: 'tech_sup_cohesion_level' | 'tech_sup_productivity_level' | 'tech_sup_profit_level'): number {
+    if (!Number.isFinite(estimatedTechSupTotal)) return 0
+    const others = (['tech_sup_cohesion_level', 'tech_sup_productivity_level', 'tech_sup_profit_level'] as const)
+      .filter((item) => item !== key)
+      .reduce((sum, item) => sum + (Number(assumptions[item]) || 0), 0)
+    return Math.max(0, estimatedTechSupTotal - others)
+  }
+
+  function updateTechSupLevel(key: 'tech_sup_cohesion_level' | 'tech_sup_productivity_level' | 'tech_sup_profit_level', rawValue: string) {
+    if (rawValue === '') {
+      setAssumptions((current) => ({ ...current, [key]: '' }))
+      return
+    }
+    const parsed = Number(rawValue)
+    if (!Number.isFinite(parsed)) return
+    const remaining = maxTechSupLevelFor(key)
+    const next = Math.min(remaining, Math.max(0, Math.floor(parsed)))
     setAssumptions((current) => ({ ...current, [key]: String(next) }))
   }
   const basicInformation: { label: string; value: ReactNode }[] = [
@@ -424,15 +707,19 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
 
   const researchAndEconomy: { label: string; value: ReactNode }[] = [
     { label: 'Zones habitables', value: exact(detail ? availableZoneCount(detail) : snapshot?.total_zones ?? player?.total_zones) },
-    { label: 'Zones résidentielles supposées', value: exact(assumptions.habitable_zones) },
-    { label: 'Zones agricoles supposées', value: exact(assumptions.agricultural_zones) },
-    { label: 'Zones industrielles supposées', value: exact(assumptions.industrial_zones) },
-    { label: 'Zones commerciales supposées', value: exact(assumptions.commercial_zones) },
+    { label: 'Zones résidentielles', value: exact(Number(assumptions.habitable_zones)) },
+    { label: 'Commodités maximales', value: selectedHistoryPoint?.commerce_commodities_max == null ? '—' : `${exact(selectedHistoryPoint.commerce_commodities_max)} G` },
+    { label: 'Zones agricoles', value: exact(Number(assumptions.agricultural_zones)) },
+    { label: 'Zones industrielles', value: exact(Number(assumptions.industrial_zones)) },
+    { label: 'Capacité de stockage militaire', value: industrialCapacityDisplay(selectedHistoryPoint?.industrial_reserve_capacity_mt, selectedHistoryPoint?.industrial_reserve_max_soldiers) },
+    { label: 'Zones commerciales', value: exact(Number(assumptions.commercial_zones)) },
     { label: 'PRech', value: exact(snapshot?.research_points ?? player?.research_points) },
     { label: 'Niveau agricole', value: exact(snapshot?.agriculture_tech ?? player?.agriculture_tech) },
     { label: 'Niveau industriel', value: exact(snapshot?.industry_tech ?? player?.industry_tech) },
     { label: 'Niveau commercial', value: exact(snapshot?.commerce_tech ?? player?.commerce_tech) },
-    { label: 'Niveau technologique supérieur cumulé', value: exact(detail?.score_model?.tech_sup_level) },
+    { label: 'Niveau technologique supérieur estimé', value: exact(detail?.score_model?.tech_sup_level) },
+    { label: 'Production industrielle', value: industrialCapacityDisplay(selectedHistoryPoint?.industry_material_productivity, selectedHistoryPoint?.industry_material_soldier_equivalent) },
+    { label: 'Production de commodités', value: selectedHistoryPoint?.commerce_commodities_productivity == null ? '—' : `${formatFixedNumber(selectedHistoryPoint.commerce_commodities_productivity, 1)} G` },
   ]
 
   const otherInformation: { label: string; value: ReactNode; wide?: boolean }[] = [
@@ -448,21 +735,37 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
     },
   ]
 
-  async function saveDayAssumptions() {
+  async function refreshPlayerSettings(successMessage: string) {
+    if (!detail) return
+    const [result, refreshedHistory] = await Promise.all([
+      getPlayerDetails(selectedPlayerId, Number(detail.game_turn), scenarioId),
+      getPlayerHistory(selectedPlayerId, undefined, scenarioId || undefined),
+    ])
+    setDetail(result)
+    setHistory(refreshedHistory.sort((a, b) => Number(b.game_turn) - Number(a.game_turn)))
+    setAssumptions(assumptionsFromDetail(result))
+    setCountryNote(result.country_note ?? '')
+    setSuccess(successMessage)
+  }
+
+  async function savePlayerAssumptions() {
     if (!detail) return
     if (!scenarioId) { setError('Aucun scénario disponible. Ouvre Config et vérifie les scénarios.'); return }
-    const integers = [assumptions.agricultural_zones, assumptions.habitable_zones, assumptions.industrial_zones, assumptions.commercial_zones]
-    if (integers.some((item) => !/^\d+$/.test(item))) { setError('Les nombres de zones doivent être des entiers positifs ou nuls.'); return }
-    const requestedZones = integers.reduce((sum, item) => sum + Number(item), 0)
-    const totalZones = availableZoneCount(detail)
-    if (requestedZones > totalZones) {
-      setError(`La somme des quatre types (${formatNumber(requestedZones)}) dépasse le total disponible (${formatNumber(totalZones)}).`)
+    if (!zoneCountsValid) {
+      setError('Les nombres de zones doivent être des entiers positifs et leur somme ne doit pas dépasser le total disponible.')
+      return
+    }
+    if (!techSupLevelsValid) {
+      setError(Number.isFinite(estimatedTechSupTotal)
+        ? `La somme des niveaux de technologies supérieures ne peut pas dépasser le niveau estimé (${formatNumber(estimatedTechSupTotal)}).`
+        : 'Le niveau technologique supérieur estimé est indisponible pour ce tour ; impossible de valider l’attribution.')
       return
     }
     setSaving(true); setError(null); setSuccess(null)
     try {
-      await savePlayerOverrides(selectedPlayerId, {
-        game_turn: Number(detail.game_turn), scenario_id: scenarioId,
+      await savePlayerSettings(selectedPlayerId, {
+        scenario_id: scenarioId,
+        base_game_turn: Number(detail.game_turn),
         agricultural_zones: Number(assumptions.agricultural_zones),
         habitable_zones: Number(assumptions.habitable_zones),
         industrial_zones: Number(assumptions.industrial_zones),
@@ -473,31 +776,54 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
         reduced_holidays_enabled: assumptions.reduced_holidays_enabled,
         forest_exploitation_enabled: assumptions.forest_exploitation_enabled,
         industrial_zone_housing_enabled: assumptions.industrial_zone_housing_enabled,
+        tech_sup_cohesion_level: Number(assumptions.tech_sup_cohesion_level),
+        tech_sup_productivity_level: Number(assumptions.tech_sup_productivity_level),
+        tech_sup_profit_level: Number(assumptions.tech_sup_profit_level),
       })
-      setSuccess(`Hypothèses enregistrées pour le tour ${formatNumber(detail.game_turn)}. Actualisation des projections…`)
+      setSuccess('Configuration permanente enregistrée. Actualisation des projections…')
       try {
-        const [result, refreshedHistory] = await Promise.all([
-          getPlayerDetails(selectedPlayerId, Number(detail.game_turn), scenarioId),
-          getPlayerHistory(selectedPlayerId, undefined, scenarioId || undefined),
-        ])
-        setDetail(result)
-        setHistory(refreshedHistory.sort((a, b) => Number(b.game_turn) - Number(a.game_turn)))
-        setSuccess(`Hypothèses enregistrées pour le tour ${formatNumber(detail.game_turn)}. Projections actualisées ; le classement sera recalculé sur la page principale.`)
+        await refreshPlayerSettings('Configuration enregistrée. Les ratios locaux éventuels seront réutilisés pour recalculer les zones de chaque tour.')
       } catch (refreshError: unknown) {
-        setError(`Les hypothèses sont bien enregistrées, mais l’actualisation des projections a échoué : ${refreshError instanceof Error ? refreshError.message : 'erreur inconnue'}. La page principale les recalculera à sa prochaine ouverture.`)
+        setError(`La configuration est bien enregistrée, mais l’actualisation des projections a échoué : ${refreshError instanceof Error ? refreshError.message : 'erreur inconnue'}. Les calculs seront actualisés à la prochaine ouverture.`)
       }
-    } catch (err: unknown) { setError(err instanceof Error ? err.message : 'Impossible d’enregistrer les hypothèses.') }
+    } catch (err: unknown) { setError(err instanceof Error ? err.message : 'Impossible d’enregistrer la configuration.') }
     finally { setSaving(false) }
+  }
+
+  function restoreDefaultSettings() {
+    if (!detail || !scenarioId) return
+    // On ne touche qu'au brouillon React : le serveur ne sera modifié qu'au clic sur Enregistrer.
+    setAssumptions(assumptionsFromDetail({ ...detail, player_settings: null }))
+    setError(null)
+    setSuccess('Valeurs globales chargées dans le formulaire. Clique sur « Enregistrer » pour appliquer ce reset.')
+  }
+
+  async function saveCountryNote() {
+    if (!detail) return
+    setNoteSaving(true); setError(null); setSuccess(null)
+    try {
+      const saved = await savePlayerCountryNote(selectedPlayerId, scenarioId, countryNote)
+      setCountryNote(saved.note)
+      setDetail((current) => current ? { ...current, country_note: saved.note, country_note_updated_at: saved.updated_at } : current)
+      setSuccess('Note personnelle enregistrée.')
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Impossible d’enregistrer la note.')
+    } finally { setNoteSaving(false) }
   }
 
   return <div className="page-content">
     <section className="panel page-panel">
-      <div className="panel-header page-panel-header"><div><p className="eyebrow">FICHE INDIVIDUELLE</p><h2>Détails du joueur</h2><p>Valeurs brutes, historiques et hypothèses propres à un tour précis.</p></div><UserRound size={24} /></div>
-      <div className="detail-toolbar detail-toolbar--four"><label className="form-field"><span>Pays</span><select value={selectedPlayerId} onChange={(e) => onSelectPlayer(e.target.value)}>{selectedPlayerId && !players.some((player) => String(player.player_id) === selectedPlayerId) && <option value={selectedPlayerId}>{selectedPlayerName}</option>}{players.map((player) => <option key={String(player.player_id)} value={String(player.player_id)}>{player.player_name}</option>)}</select></label><label className="form-field"><span>Tour à consulter</span><select value={selectedTurn} onChange={(e) => { setSelectedTurn(e.target.value); onSelectTurn(e.target.value) }} disabled={history.length === 0}>{orderedHistory.slice().reverse().map((point) => <option key={point.game_turn} value={String(point.game_turn)}>Tour {formatNumber(point.game_turn)}</option>)}</select></label><label className="form-field"><span>Groupe de scénarios</span><select value={scenarioId} onChange={(e) => onSelectScenario(e.target.value)}>{scenarios.map((scenario) => <option key={String(scenario.scenario_id)} value={String(scenario.scenario_id)}>{scenario.scenario_name}{scenario.is_default ? ' · défaut' : ''}</option>)}</select></label><div className="detail-toolbar__meta"><span>Tour global courant</span><strong>{selectedPlayer?.current_game_turn == null ? '—' : formatNumber(selectedPlayer.current_game_turn)}</strong></div></div>
+      <div className="panel-header page-panel-header"><div><p className="eyebrow">FICHE INDIVIDUELLE</p><h2>Détails du joueur</h2><p>Valeurs brutes, historiques et paramètres personnels persistants appliqués à tous les tours.</p></div><UserRound size={24} /></div>
+      <div className="detail-toolbar detail-toolbar--four"><label className="form-field"><span>Pays</span><select value={selectedPlayerId} onChange={(e) => onSelectPlayer(e.target.value)}>{selectedPlayerId && !players.some((player) => String(player.player_id) === selectedPlayerId) && <option value={selectedPlayerId}>{selectedPlayerName}</option>}{alphabetizedPlayers.map((player) => <option key={String(player.player_id)} value={String(player.player_id)}>{player.player_name}</option>)}</select></label><label className="form-field"><span>Tour à consulter</span><select value={selectedTurn} onChange={(e) => { setSelectedTurn(e.target.value); onSelectTurn(e.target.value) }} disabled={history.length === 0}>{orderedHistory.slice().reverse().map((point) => <option key={point.game_turn} value={String(point.game_turn)}>Tour {formatNumber(point.game_turn)}</option>)}</select></label><label className="form-field"><span>Groupe de scénarios</span><select value={scenarioId} onChange={(e) => onSelectScenario(e.target.value)}>{scenarios.map((scenario) => <option key={String(scenario.scenario_id)} value={String(scenario.scenario_id)}>{scenario.scenario_name}{scenario.is_default ? ' · défaut' : ''}</option>)}</select></label><div className="detail-toolbar__meta"><span>Tour global courant</span><strong>{selectedPlayer?.current_game_turn == null ? '—' : formatNumber(selectedPlayer.current_game_turn)}</strong></div></div>
       {detailsLoading && <DetailsLoadingSkeleton />}
       {error && <p className="notice notice--error" role="alert">{error}</p>}
       {detailsReady && detail && <>
         <div className="detail-heading-row"><div><h3>{String(detail.snapshot?.country_name ?? selectedPlayer?.player_name ?? 'Joueur')}</h3><p>{detail.snapshot?.ruler_name ? `Dirigeant : ${detail.snapshot.ruler_name} · ` : ''}Tour {formatNumber(detail.game_turn)} · rang {exact(detail.snapshot?.rank)}</p></div><span className="anathas-status anathas-status--completed">Capture historisée</span></div>
+        <section className="country-note-panel" aria-labelledby="country-note-title">
+          <div className="country-note-panel__heading"><div><h3 id="country-note-title">Notes personnelles</h3><p>Note privée liée à ce pays et à ton compte (1 000 caractères maximum).</p></div><span>{countryNote.length}/1000</span></div>
+          <textarea value={countryNote} maxLength={1000} rows={3} placeholder="Ajouter une note sur ce pays…" onChange={(event) => setCountryNote(event.target.value)} />
+          <div className="form-actions"><button className="primary-button" type="button" disabled={noteSaving || countryNote.length > 1000} onClick={() => void saveCountryNote()}><Save size={15} /> {noteSaving ? 'Enregistrement…' : 'Enregistrer la note'}</button></div>
+        </section>
         <div className="raw-data-groups" aria-label="Données brutes du joueur">
           <section className="raw-data-group" aria-labelledby="raw-data-basic-title">
             <h3 className="raw-data-group__title" id="raw-data-basic-title">Informations de base</h3>
@@ -522,65 +848,65 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
         <section className="day-assumptions" aria-label="Hypothèses personnalisées">
           <div className="panel-header page-panel-header">
             <div>
-              <p className="eyebrow">SURCHARGES PERSONNELLES</p>
-              <h3>Hypothèses pour le tour {formatNumber(detail.game_turn)}</h3>
+              <p className="eyebrow">PARAMÈTRES PERSONNELS PERSISTANTS</p>
+              <h3>Configuration du joueur</h3>
               <p>
-                Ces valeurs sont enregistrées dans « {scenarios.find((scenario) => String(scenario.scenario_id) === scenarioId)?.scenario_name ?? 'le scénario sélectionné'} » pour ce tour, sans altérer la capture Anathas.
+                Ces paramètres sont enregistrés pour « {scenarios.find((scenario) => String(scenario.scenario_id) === scenarioId)?.scenario_name ?? 'le scénario sélectionné'} » et ce joueur. Les zones restent saisies en nombres entiers ; un ratio local n’est conservé que si la répartition diffère des paramètres globaux ou du ratio local déjà enregistré.
               </p>
             </div>
             <SlidersHorizontal size={22} />
           </div>
 
-          <section className="assumption-section" aria-labelledby="assumptions-zones-title">
-            <h4 className="assumption-section__title" id="assumptions-zones-title">Zones</h4>
-            <p className={`field-note assumption-section__note ${zoneCountsValid ? '' : 'field-note--error'}`} role="status">
-              Répartition supposée : {formatNumber(assumedZoneCount)} / {formatNumber(availableZones)} zones disponibles.
-              {zoneCountsValid ? ` Il reste ${formatNumber(Math.max(0, availableZones - assumedZoneCount))} zone(s) non affectée(s).` : ' La somme ne doit pas dépasser le total disponible.'}
+          <section className="assumption-section" aria-labelledby="assumptions-techsup-title">
+            <h4 className="assumption-section__title" id="assumptions-techsup-title">Technologies supérieures</h4>
+            <p className="field-note assumption-section__note">
+Attribue manuellement les niveaux entre les trois technologies. La somme ne peut pas dépasser le niveau total estimé par Tablanathas : {detail.score_model?.tech_sup_level == null ? 'indisponible' : formatNumber(estimatedTechSupTotal)}.
             </p>
             <div className="form-grid form-grid--three">
               <label className="form-field">
-                <span>Zones agricoles supposées</span>
-                <input
-                  type="number"
-                  min="0"
-                  max={Math.max(0, availableZones - Number(assumptions.habitable_zones || 0) - Number(assumptions.industrial_zones || 0) - Number(assumptions.commercial_zones || 0))}
-                  step="1"
-                  value={assumptions.agricultural_zones}
-                  onChange={(e) => updateZoneCount('agricultural_zones', e.target.value)}
-                />
+                <span>Cohésion</span>
+                <input type="number" min="0" max={maxTechSupLevelFor('tech_sup_cohesion_level')} step="1" value={assumptions.tech_sup_cohesion_level} disabled={!Number.isFinite(estimatedTechSupTotal)} onChange={(e) => updateTechSupLevel('tech_sup_cohesion_level', e.target.value)} />
+                <small>Agit sur la population plancher recalculée : <strong>{populationFloorDisplay}</strong>.</small>
               </label>
               <label className="form-field">
-                <span>Zones habitables / résidentielles supposées</span>
-                <input
-                  type="number"
-                  min="0"
-                  max={Math.max(0, availableZones - Number(assumptions.agricultural_zones || 0) - Number(assumptions.industrial_zones || 0) - Number(assumptions.commercial_zones || 0))}
-                  step="1"
-                  value={assumptions.habitable_zones}
-                  onChange={(e) => updateZoneCount('habitable_zones', e.target.value)}
-                />
+                <span>Productivité</span>
+                <input type="number" min="0" max={maxTechSupLevelFor('tech_sup_productivity_level')} step="1" value={assumptions.tech_sup_productivity_level} disabled={!Number.isFinite(estimatedTechSupTotal)} onChange={(e) => updateTechSupLevel('tech_sup_productivity_level', e.target.value)} />
+                <small>Agit sur la production industrielle.</small>
               </label>
               <label className="form-field">
-                <span>Zones industrielles supposées</span>
-                <input
-                  type="number"
-                  min="0"
-                  max={Math.max(0, availableZones - Number(assumptions.habitable_zones || 0) - Number(assumptions.agricultural_zones || 0) - Number(assumptions.commercial_zones || 0))}
-                  step="1"
-                  value={assumptions.industrial_zones}
-                  onChange={(e) => updateZoneCount('industrial_zones', e.target.value)}
-                />
+                <span>Profit</span>
+                <input type="number" min="0" max={maxTechSupLevelFor('tech_sup_profit_level')} step="1" value={assumptions.tech_sup_profit_level} disabled={!Number.isFinite(estimatedTechSupTotal)} onChange={(e) => updateTechSupLevel('tech_sup_profit_level', e.target.value)} />
+                <small>Agit sur les revenus nets commerciaux.</small>
+              </label>
+            </div>
+            {!Number.isFinite(estimatedTechSupTotal) && <p className="field-note field-note--error">Le niveau estimé est indisponible pour ce tour : l’attribution est désactivée.</p>}
+            {techSupLevelsValidFormat && Number.isFinite(estimatedTechSupTotal) && assignedTechSupTotal > estimatedTechSupTotal && <p className="field-note field-note--error">Les niveaux enregistrés dépassent l’estimation de ce tour. Réduis leur total avant d’enregistrer.</p>}
+          </section>
+
+          <section className="assumption-section" aria-labelledby="assumptions-zones-title">
+            <h4 className="assumption-section__title" id="assumptions-zones-title">Répartition des zones</h4>
+            <p className={`field-note assumption-section__note ${zoneCountsValid ? '' : 'field-note--error'}`} role="status">
+              {hasLocalZoneAllocation ? 'Répartition locale enregistrée.' : 'Répartition issue des paramètres globaux.'}
+              {' '}Pour le tour {formatNumber(detail.game_turn)} : {formatNumber(assumedZoneCount)} / {formatNumber(availableZones)} zones affectées ; {formatNumber(Math.max(0, availableZones - assumedZoneCount))} non affectée(s).
+              {!zoneCountsValid && ' La somme des zones ne doit pas dépasser le total disponible.'}
+            </p>
+            <div className="form-grid form-grid--three">
+              <label className="form-field">
+                <span>Zones agricoles</span>
+                <input type="number" min="0" max={maxZoneCountFor('agricultural_zones')} step="1" value={assumptions.agricultural_zones} onChange={(e) => updateZoneCount('agricultural_zones', e.target.value)} />
               </label>
               <label className="form-field">
-                <span>Zones commerciales supposées</span>
-                <input
-                  type="number"
-                  min="0"
-                  max={Math.max(0, availableZones - Number(assumptions.habitable_zones || 0) - Number(assumptions.agricultural_zones || 0) - Number(assumptions.industrial_zones || 0))}
-                  step="1"
-                  value={assumptions.commercial_zones}
-                  onChange={(e) => updateZoneCount('commercial_zones', e.target.value)}
-                />
+                <span>Zones résidentielles</span>
+                <input type="number" min="0" max={maxZoneCountFor('habitable_zones')} step="1" value={assumptions.habitable_zones} onChange={(e) => updateZoneCount('habitable_zones', e.target.value)} />
+                <small>Population plancher recalculée : <strong>{populationFloorDisplay}</strong>.</small>
+              </label>
+              <label className="form-field">
+                <span>Zones industrielles</span>
+                <input type="number" min="0" max={maxZoneCountFor('industrial_zones')} step="1" value={assumptions.industrial_zones} onChange={(e) => updateZoneCount('industrial_zones', e.target.value)} />
+              </label>
+              <label className="form-field">
+                <span>Zones commerciales</span>
+                <input type="number" min="0" max={maxZoneCountFor('commercial_zones')} step="1" value={assumptions.commercial_zones} onChange={(e) => updateZoneCount('commercial_zones', e.target.value)} />
               </label>
             </div>
           </section>
@@ -652,12 +978,15 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
           </section>
 
           <div className="form-actions">
-            <button className="primary-button" type="button" disabled={saving || !scenarioId || !zoneCountsValid} onClick={() => void saveDayAssumptions()}>
-              <Save size={16} /> {saving ? 'Enregistrement…' : 'Enregistrer pour ce tour'}
+            <button className="primary-button" type="button" disabled={saving || !scenarioId || !settingsValid} onClick={() => void savePlayerAssumptions()}>
+              <Save size={16} /> {saving ? 'Enregistrement…' : 'Enregistrer la configuration'}
             </button>
-            {detail.override?.updated_at && (
+            <button className="secondary-button" type="button" disabled={saving || !scenarioId} onClick={restoreDefaultSettings}>
+              <RotateCcw size={16} /> Valeurs par défaut
+            </button>
+            {detail.player_settings?.updated_at && (
               <span className="field-note">
-                Modifié le {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(detail.override.updated_at))}
+                Modifié le {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(detail.player_settings.updated_at))}
               </span>
             )}
           </div>

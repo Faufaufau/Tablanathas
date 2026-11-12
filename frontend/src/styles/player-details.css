@@ -680,3 +680,37 @@
   }
 }
 
+
+.country-note-panel {
+  margin: 0 24px 20px;
+  padding: 16px;
+  background: rgba(17, 25, 44, .72);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+}
+.country-note-panel__heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 10px; }
+.country-note-panel__heading h3 { margin: 0 0 4px; color: var(--color-text-strong); font-size: .98rem; }
+.country-note-panel__heading p { margin: 0; color: var(--color-text-soft); font-size: .78rem; }
+.country-note-panel__heading > span { color: var(--color-text-soft); font-size: .77rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.country-note-panel textarea { display: block; width: 100%; min-height: 78px; resize: vertical; padding: 11px 12px; color: var(--color-text-strong); background: var(--color-surface-input); border: 1px solid var(--color-border-input); border-radius: 9px; font: inherit; font-size: .86rem; line-height: 1.5; }
+.country-note-panel textarea:focus { outline: 2px solid rgba(141,168,255,.28); border-color: var(--color-accent); }
+.country-note-panel .form-actions { padding: 10px 0 0; }
+
+
+/* Description du pays : mise en forme HTML autorisée et nettoyée dans le composant. */
+.raw-description h3,
+.raw-description h4 { margin: .8rem 0 .4rem; color: #e1e9f6; }
+.raw-description h3 { font-size: 1rem; }
+.raw-description h4 { font-size: .92rem; }
+.raw-description ul,
+.raw-description ol { margin: .4rem 0 .7rem; padding-left: 1.4rem; }
+.raw-description li { margin: .2rem 0; }
+.raw-description blockquote { margin: .65rem 0; padding: .35rem .8rem; border-left: 3px solid #667da8; color: #b9c7df; background: rgba(96, 119, 160, .08); }
+.raw-description pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: .65rem .8rem; border-radius: 7px; background: #101a2b; }
+.raw-description code { color: #d5c6ff; }
+.raw-description a { color: #9db8ff; text-decoration: underline; }
+.raw-description table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: .7rem 0; }
+.raw-description th,
+.raw-description td { border: 1px solid rgba(135, 155, 190, .28); padding: .35rem .55rem; text-align: left; }
+.raw-description th { color: #e1e9f6; background: rgba(100, 125, 170, .16); }
+.raw-description-big { font-size: 1.12em; }

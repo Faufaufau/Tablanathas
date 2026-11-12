@@ -1,20 +1,61 @@
-
 import { useEffect, useMemo, useState } from 'react'
 import type { DashboardPlayer } from '../types/dashboard'
 import Pagination from './Pagination'
 import { formatFixedNumber, formatNumber } from '../utils/numberFormat'
 
-type RankingKey = 'technology' | 'projected' | 'tenTurns' | 'economic'
+type RankingKey = 'economic' | 'technology' | 'military' | 'commodities'
+type RankingConfig = {
+  label: string
+  description: string
+  value: (player: DashboardPlayer) => number | null
+  format: (player: DashboardPlayer) => string
+}
 
-function numericOrNull(value: string | number | null | undefined): number | null {
+function nullableNumber(value: string | number | null | undefined): number | null {
   if (value === null || value === undefined || value === '') return null
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed : null
 }
 
-function formatRankingValue(value: string | number | null | undefined, digits = 1): string {
-  const parsed = numericOrNull(value)
-  return parsed === null ? '—' : formatFixedNumber(parsed, digits)
+function industrialCapacityDisplay(mtInput: unknown, soldiersInput?: unknown): string {
+  if (mtInput === null || mtInput === undefined || mtInput === '') return '—'
+  const mt = Number(mtInput)
+  if (!Number.isFinite(mt)) return String(mtInput)
+  const soldiersRaw = soldiersInput === null || soldiersInput === undefined || soldiersInput === ''
+    ? Math.max(0, Math.floor(1_000_000 * Math.pow(mt / 132.5, 1 / 1.3)))
+    : Number(soldiersInput)
+  const soldiersLabel = Number.isFinite(soldiersRaw) ? `${formatFixedNumber(soldiersRaw / 1_000_000, 1)}M Soldats` : '—'
+  return `${formatFixedNumber(mt, 1)} Mt - ${soldiersLabel}`
+}
+
+const rankingOptions: { key: RankingKey; label: string }[] = [
+  { key: 'economic', label: 'Potentiel économique' },
+  { key: 'technology', label: 'Productivité technologique' },
+  { key: 'military', label: 'Stockage militaire max' },
+  { key: 'commodities', label: 'Commodités max' },
+]
+
+const rankingConfig: Record<RankingKey, RankingConfig> = {
+  economic: {
+    label: 'Potentiel économique', description: 'Potentiel économique maximal estimé, en G.',
+    value: (p) => nullableNumber(p.max_economic_potential_billion),
+    format: (p) => `${formatFixedNumber(p.max_economic_potential_billion, 1)} G`,
+  },
+  technology: {
+    label: 'Productivité technologique', description: 'Production nette de PTech disponible au prochain cycle.',
+    value: (p) => nullableNumber(p.next_turn_tech_production),
+    format: (p) => formatFixedNumber(p.next_turn_tech_production, 1),
+  },
+  military: {
+    label: 'Stockage militaire max', description: 'Capacité maximale de stockage militaire : Mt et équivalent en soldats.',
+    value: (p) => nullableNumber(p.industrial_reserve_capacity_mt),
+    format: (p) => industrialCapacityDisplay(p.industrial_reserve_capacity_mt, p.industrial_reserve_max_soldiers),
+  },
+  commodities: {
+    label: 'Commodités max', description: 'Capacité maximale de stockage de commodités, exprimée en G.',
+    value: (p) => nullableNumber(p.commerce_commodities_max),
+    format: (p) => `${formatFixedNumber(p.commerce_commodities_max, 1)} G`,
+  },
 }
 
 interface RankingSectionProps {
@@ -22,116 +63,36 @@ interface RankingSectionProps {
   onSelectPlayer: (playerId: string) => void
 }
 
-const rankingOptions: { key: RankingKey; label: string }[] = [
-  { key: 'technology', label: 'Rentabilité tech.' },
-  { key: 'projected', label: 'Projection prochain tour' },
-  { key: 'tenTurns', label: 'Rentabilité à 10 tours' },
-  { key: 'economic', label: 'Potentiel économique' },
-]
-
-const rankingConfig = {
-  technology: {
-    rank: (p: DashboardPlayer) => numericOrNull(p.profitability_rank),
-    value: (p: DashboardPlayer) => numericOrNull(p.tech_profitability),
-    format: (p: DashboardPlayer) => formatRankingValue(p.tech_profitability),
-    description: 'Rentabilité technologique actuelle',
-  },
-  projected: {
-    rank: (p: DashboardPlayer) => numericOrNull(p.projected_profitability_rank),
-    value: (p: DashboardPlayer) => numericOrNull(p.projected_profitability),
-    format: (p: DashboardPlayer) => formatRankingValue(p.projected_profitability),
-    description: 'Rentabilité technologique projetée au prochain tour',
-  },
-  tenTurns: {
-    rank: (p: DashboardPlayer) => numericOrNull(p.profitability_10_turn_rank),
-    value: (p: DashboardPlayer) => numericOrNull(p.profitability_10_turns),
-    format: (p: DashboardPlayer) => formatRankingValue(p.profitability_10_turns),
-    description: 'Rentabilité projetée sur dix tours',
-  },
-  economic: {
-    rank: (p: DashboardPlayer) => numericOrNull(p.economic_potential_rank),
-    value: (p: DashboardPlayer) =>
-      numericOrNull(p.max_economic_potential_billion),
-    format: (p: DashboardPlayer) => {
-      const value = numericOrNull(p.max_economic_potential_billion)
-      return value === null ? '—' : `${formatFixedNumber(value, 1)} G`
-    },
-    description: 'Meilleur potentiel économique estimé',
-  },
-}
-
 export default function RankingSection({ players, onSelectPlayer }: RankingSectionProps) {
-  const [selected, setSelected] = useState<RankingKey>('technology')
+  const [selected, setSelected] = useState<RankingKey>('economic')
   const [page, setPage] = useState(1)
   useEffect(() => setPage(1), [selected, players.length])
-  const pageSize = 20
   const config = rankingConfig[selected]
-
-  const rankedPlayers = useMemo(
-    () =>
-      [...players].sort((a, b) => {
-        const rankA = config.rank(a)
-        const rankB = config.rank(b)
-        if (rankA === null && rankB !== null) return 1
-        if (rankA !== null && rankB === null) return -1
-        if (rankA !== null && rankB !== null && rankA !== rankB) return rankA - rankB
-        return b.player_name.localeCompare(a.player_name)
-      }),
-    [players, config],
-  )
-
+  const pageSize = 20
+  const rankedPlayers = useMemo(() => [...players].sort((a, b) => {
+    const av = config.value(a), bv = config.value(b)
+    if (av === null && bv !== null) return 1
+    if (av !== null && bv === null) return -1
+    if (av !== null && bv !== null && av !== bv) return bv - av
+    return a.player_name.localeCompare(b.player_name, 'fr', { sensitivity: 'base', numeric: true })
+  }), [players, config])
   const pageCount = Math.max(1, Math.ceil(rankedPlayers.length / pageSize))
   const currentPage = Math.min(page, pageCount)
   const visiblePlayers = rankedPlayers.slice((currentPage - 1) * pageSize, currentPage * pageSize)
 
   return (
     <section className="panel ranking-panel">
-      <div className="panel-header">
-        <div>
-          <h2>Classements détaillés</h2>
-          <p>{config.description}</p>
-        </div>
-      </div>
-
+      <div className="panel-header"><div><h2>Classements détaillés</h2><p>{config.description}</p></div></div>
       <div className="ranking-tabs" role="tablist" aria-label="Type de classement">
-        {rankingOptions.map((option) => (
-          <button
-            key={option.key}
-            type="button"
-            role="tab"
-            aria-selected={selected === option.key}
-            className={`ranking-tab ${selected === option.key ? 'active' : ''}`}
-            onClick={() => { setSelected(option.key); setPage(1) }}
-          >
-            {option.label}
-          </button>
-        ))}
+        {rankingOptions.map((option) => <button key={option.key} type="button" role="tab" aria-selected={selected === option.key} className={`ranking-tab ${selected === option.key ? 'active' : ''}`} onClick={() => { setSelected(option.key); setPage(1) }}>{option.label}</button>)}
       </div>
-
       <div className="table-container">
-        <table className="player-table">
-          <thead>
-            <tr>
-              <th>Rang</th>
-              <th>Joueur</th>
-              <th>Ancienneté</th>
-              <th>Valeur</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visiblePlayers.map((player) => (
-              <tr key={`${player.game_id}-${player.player_id}`}>
-                <td>
-                  <span className="rank-number">
-                    {config.rank(player) === null ? '—' : formatNumber(config.rank(player))}
-                  </span>
-                </td>
-                <td className="player-name"><button type="button" className="player-link" onClick={() => onSelectPlayer(String(player.player_id))}>{player.player_name}</button></td>
-                <td>{formatNumber(player.seniority_turns)} tours</td>
-                <td className="ranking-value">{config.format(player)}</td>
-              </tr>
-            ))}
-          </tbody>
+        <table className="player-table"><thead><tr><th>Rang</th><th>Nom</th><th>Valeur</th></tr></thead>
+          <tbody>{visiblePlayers.map((player, index) => <tr key={`${player.game_id}-${player.player_id}`}>
+            <td><span className="rank-number">{formatNumber((currentPage - 1) * pageSize + index + 1)}</span></td>
+            <td className="player-name"><button type="button" className="player-link" onClick={() => onSelectPlayer(String(player.player_id))}>{player.player_name}</button></td>
+            <td className="ranking-value">{config.format(player)}</td>
+          </tr>)}</tbody>
         </table>
       </div>
       <Pagination page={currentPage} pageSize={pageSize} totalItems={rankedPlayers.length} onPageChange={setPage} />

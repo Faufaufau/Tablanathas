@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { pool } from "../db.js";
 import { config } from "../config.js";
+import { backfillMissingGlobalGemStats, captureGlobalGemStatsForTurn } from "./anathas-gems.service.js";
 import {
   ANATHAS_DETAIL_BATCH_SIZE,
   ANATHAS_DETAIL_CONCURRENCY,
@@ -957,7 +958,7 @@ export async function runAnathasSnapshot(slot: ScheduleSlot): Promise<void> {
  * sous une ancienne date. Les créneaux manqués ou incomplets sont donc
  * abandonnés dès qu'un créneau plus récent devient exigible.
  */
-export async function schedulerTick(): Promise<void> {
+async function schedulerTickMain(): Promise<void> {
   const now = new Date();
   const today = dateKey(now, config.anathasTimezone);
   const currentSlot = buildSlotsForDate(today)
@@ -978,8 +979,21 @@ export async function schedulerTick(): Promise<void> {
   );
   const run = result.rows[0];
 
-  // Un créneau déjà réussi ne doit jamais être rejoué.
-  if (run?.status === "completed") return;
+  // Un créneau déjà réussi ne doit jamais être rejoué ; on peut néanmoins
+  // compléter l'archivage des statistiques de pierres précieuses du tour.
+  if (run?.status === "completed") {
+    const completedTurn = await pool.query<{ game_turn: number | null }>(
+      `SELECT game_turn FROM public.anathas_snapshot_runs WHERE schedule_key = $1 AND status = 'completed' ORDER BY snapshot_id DESC LIMIT 1`,
+      [currentSlot.key],
+    );
+    const completedGameTurn = completedTurn.rows[0]?.game_turn;
+    if (currentSlot.phase === "end" && completedGameTurn !== null && completedGameTurn !== undefined) {
+      await captureGlobalGemStatsForTurn(Number(completedGameTurn)).catch((error) => {
+        console.warn("[Anathas stats] Impossible d'archiver les pierres précieuses pour ce tour.", error);
+      });
+    }
+    return;
+  }
 
   // Respecte le délai de reprise pour le créneau courant uniquement.
   // Dès que le créneau suivant arrive, celui-ci n'est plus sélectionné :
@@ -987,6 +1001,28 @@ export async function schedulerTick(): Promise<void> {
   if (run?.retry_after && new Date(run.retry_after).getTime() > now.getTime()) return;
 
   await runAnathasSnapshot(currentSlot);
+  const completedAfterCapture = await pool.query<{ game_turn: number | null; status: string }>(
+    `SELECT game_turn, status FROM public.anathas_snapshot_runs WHERE schedule_key = $1 ORDER BY snapshot_id DESC LIMIT 1`,
+    [currentSlot.key],
+  );
+  const completedRun = completedAfterCapture.rows[0];
+  if (currentSlot.phase === "end" && completedRun?.status === "completed" && completedRun.game_turn !== null) {
+    await captureGlobalGemStatsForTurn(Number(completedRun.game_turn)).catch((error) => {
+      console.warn("[Anathas stats] Impossible d'archiver les pierres précieuses pour ce tour.", error);
+    });
+  }
+}
+
+export async function schedulerTick(): Promise<void> {
+  try {
+    await schedulerTickMain()
+  } finally {
+    // Exécute le rattrapage après la capture prioritaire du créneau courant.
+    // Le lot est borné et les erreurs n'empêchent jamais le planificateur de tourner.
+    await backfillMissingGlobalGemStats().catch((error) => {
+      console.warn("[Anathas stats] Impossible de vérifier le rattrapage des pierres historiques.", error);
+    });
+  }
 }
 
 export function startAnathasSnapshotScheduler(): () => void {

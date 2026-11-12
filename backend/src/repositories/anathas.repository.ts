@@ -102,3 +102,82 @@ export async function getLatestAnathasCountrySnapshot(countryId: string) {
   );
   return result.rows[0] ?? null;
 }
+
+export type GlobalGemStatsInput = {
+  turn: number;
+  timestamp: number | null;
+  stats: Record<string, string | number | null>;
+};
+
+export async function saveAnathasGlobalGemStats(input: GlobalGemStatsInput) {
+  const result = await pool.query(
+    `INSERT INTO public.anathas_global_gem_stats (
+       game_id, game_turn, source_timestamp,
+       amethyst, emerald, onyx, gold, platinum, ruby, sapphire, topaz, captured_at
+     )
+     SELECT gs.game_id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now()
+     FROM public.anathas_game_state gs
+     WHERE gs.singleton = true AND gs.game_id IS NOT NULL
+     ON CONFLICT (game_id, game_turn) DO UPDATE SET
+       source_timestamp = EXCLUDED.source_timestamp,
+       amethyst = EXCLUDED.amethyst, emerald = EXCLUDED.emerald,
+       onyx = EXCLUDED.onyx, gold = EXCLUDED.gold, platinum = EXCLUDED.platinum,
+       ruby = EXCLUDED.ruby, sapphire = EXCLUDED.sapphire, topaz = EXCLUDED.topaz,
+       captured_at = now()
+     RETURNING game_id, game_turn, source_timestamp, amethyst, emerald, onyx,
+               gold, platinum, ruby, sapphire, topaz, captured_at`,
+    [
+      input.turn, input.timestamp,
+      input.stats.sum_mmerv_jade, input.stats.sum_mmerv_emer,
+      input.stats.sum_mmerv_onyx, input.stats.sum_mmerv_gold,
+      input.stats.sum_mmerv_silv, input.stats.sum_mmerv_ruby,
+      input.stats.sum_mmerv_saph, input.stats.sum_mmerv_topa,
+    ],
+  );
+  if ((result.rowCount ?? 0) === 0) {
+    throw new Error("Impossible d'archiver les pierres : aucun jeu Anathas n'est configuré dans anathas_game_state.");
+  }
+  return result;
+}
+
+export async function getStoredAnathasGlobalGemStatsTurns(): Promise<number[]> {
+  const result = await pool.query<{ game_turn: number }>(
+    `SELECT gems.game_turn
+     FROM public.anathas_global_gem_stats gems
+     JOIN public.anathas_game_state gs ON gs.singleton = true AND gs.game_id = gems.game_id
+     WHERE gems.amethyst IS NOT NULL AND gems.emerald IS NOT NULL
+       AND gems.onyx IS NOT NULL AND gems.gold IS NOT NULL
+       AND gems.platinum IS NOT NULL AND gems.ruby IS NOT NULL
+       AND gems.sapphire IS NOT NULL AND gems.topaz IS NOT NULL
+     ORDER BY gems.game_turn ASC`,
+  );
+  return (result.rows as Array<{ game_turn: number }>).map((row) => Number(row.game_turn)).filter((turn) => Number.isInteger(turn));
+}
+
+export async function hasAnathasGlobalGemStats(gameTurn: number) {
+  const result = await pool.query(
+    `SELECT 1
+     FROM public.anathas_global_gem_stats gems
+     JOIN public.anathas_game_state gs ON gs.singleton = true AND gs.game_id = gems.game_id
+     WHERE gems.game_turn = $1
+       AND gems.amethyst IS NOT NULL AND gems.emerald IS NOT NULL
+       AND gems.onyx IS NOT NULL AND gems.gold IS NOT NULL
+       AND gems.platinum IS NOT NULL AND gems.ruby IS NOT NULL
+       AND gems.sapphire IS NOT NULL AND gems.topaz IS NOT NULL
+     LIMIT 1`,
+    [gameTurn],
+  );
+  return result.rowCount > 0;
+}
+
+export async function getAnathasGlobalGemStatsHistory(limit = 300) {
+  const result = await pool.query(
+    `SELECT gems.game_turn, gems.source_timestamp, gems.amethyst, gems.emerald, gems.onyx,
+            gems.gold, gems.platinum, gems.ruby, gems.sapphire, gems.topaz, gems.captured_at
+     FROM public.anathas_global_gem_stats gems
+     JOIN public.anathas_game_state gs ON gs.singleton = true AND gs.game_id = gems.game_id
+     ORDER BY gems.game_turn DESC LIMIT $1`,
+    [Math.min(1000, Math.max(1, Math.trunc(limit)))],
+  );
+  return result.rows.reverse();
+}

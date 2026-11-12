@@ -138,3 +138,21 @@ export function getLatestAnathasCountrySnapshot(
     signal,
   )
 }
+
+export type GlobalGemStatsPoint = {
+  game_turn: number
+  source_timestamp: number | null
+  amethyst: string | number | null
+  emerald: string | number | null
+  onyx: string | number | null
+  gold: string | number | null
+  platinum: string | number | null
+  ruby: string | number | null
+  sapphire: string | number | null
+  topaz: string | number | null
+  captured_at: string
+}
+
+export function getAnathasGlobalGemStatsHistory(signal?: AbortSignal): Promise<{ stats: GlobalGemStatsPoint[] }> {
+  return getJson<{ stats: GlobalGemStatsPoint[] }>('/api/anathas/stats/history', signal)
+}

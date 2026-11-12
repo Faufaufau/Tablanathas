@@ -178,6 +178,31 @@ function numericString(value: unknown): string | null {
   return result;
 }
 
+function territoryNumericString(value: unknown): string | null {
+  const result = scalarString(value);
+  if (result === null) return null;
+  let normalized = result
+    .replace(/km(?:²|2)/gi, '')
+    .replace(/[\s\u00a0\u202f'’`]/g, '')
+    .replace(/[^0-9.,+-]/g, '');
+  if (!normalized || !/^[+-]?(?:\d+|\d[\d.,]*\d|[.,]\d+)$/.test(normalized)) return null;
+
+  const comma = normalized.lastIndexOf(',');
+  const dot = normalized.lastIndexOf('.');
+  if (comma >= 0 && dot >= 0) {
+    if (comma > dot) normalized = normalized.replace(/\./g, '').replace(',', '.');
+    else normalized = normalized.replace(/,/g, '');
+  } else if (comma >= 0) {
+    if (/^\d{1,3}(?:,\d{3})+$/.test(normalized)) normalized = normalized.replace(/,/g, '');
+    else normalized = normalized.replace(',', '.');
+  } else if (dot >= 0 && /^\d{1,3}(?:\.\d{3})+$/.test(normalized)) {
+    normalized = normalized.replace(/\./g, '');
+  }
+
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) && parsed >= 0 ? String(parsed) : null;
+}
+
 /**
  * Helpers lexicaux pour extraire une valeur JSON sans passer les grands nombres par Number.
  * La recherche est limitée aux propriétés directes d'un objet afin de ne pas confondre
@@ -404,7 +429,7 @@ export function normalizeAnathasCountry(
     seniorityCycles: hasDetails ? numericString(details.seniority_cycles) : null,
     population: numericString(pick("population")),
     happiness: hasDetails ? numericString(details.happiness) : null,
-    landSize: numericString(pick("land_size")),
+    landSize: territoryNumericString(pick("land_size")),
     habitableRegions: hasDetails ? numericString(details.habitable_regions) : null,
     pollution: hasDetails ? numericString(details.pollution) : null,
     carbonCredits: hasDetails ? numericString(details.carbon_credits) : null,
@@ -434,4 +459,323 @@ export function normalizeAnathasCountry(
     rawRankingJson: JSON.stringify(ranking),
     rawDetailsJson: hasDetails ? rawDetailsJson : null,
   };
+}
+
+
+export type LatestAnathasStats = {
+  turn: number;
+  timestamp: number | null;
+  stats: Record<string, string | number | null>;
+};
+
+const GLOBAL_GEM_STAT_KEYS = [
+  "sum_mmerv_jade",
+  "sum_mmerv_emer",
+  "sum_mmerv_onyx",
+  "sum_mmerv_gold",
+  "sum_mmerv_silv",
+  "sum_mmerv_ruby",
+  "sum_mmerv_saph",
+  "sum_mmerv_topa",
+] as const;
+
+type GlobalGemStatKey = (typeof GLOBAL_GEM_STAT_KEYS)[number];
+type GlobalStatsRecord = {
+  record: Record<string, unknown>;
+  turn: number;
+  stats: Record<string, unknown>;
+};
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) {
+    return null;
+  }
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function directGlobalGemStats(value: Record<string, unknown>): Record<string, unknown> | null {
+  const normalized = new Map<string, unknown>();
+  for (const [key, item] of Object.entries(value)) normalized.set(key.toLowerCase(), item);
+
+  const stats: Record<string, unknown> = {};
+  let found = false;
+  for (const key of GLOBAL_GEM_STAT_KEYS) {
+    const item = normalized.get(key.toLowerCase());
+    if (parseFiniteNumber(item) !== null) {
+      stats[key] = item;
+      found = true;
+    }
+  }
+  return found ? stats : null;
+}
+
+function parseJsonContainer(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return value;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return value;
+  }
+}
+
+function readTurn(record: Record<string, unknown>): number | null {
+  const value = record.turn ?? record.game_turn ?? record.gameTurn ?? record.turnNumber
+    ?? record.turn_id ?? record.cycle ?? record.cycleNumber ?? record.tour ?? record.id;
+  const parsed = parseFiniteNumber(value);
+  return parsed !== null && parsed >= 0 ? Math.trunc(parsed) : null;
+}
+
+/** Décrit uniquement l'arborescence JSON, jamais les valeurs, pour diagnostiquer l'API. */
+function describeGlobalStatsShape(payload: unknown): string {
+  const parts: string[] = [];
+  const visited = new Set<object>();
+
+  function visit(rawValue: unknown, path: string, depth: number): void {
+    if (depth > 4 || parts.length >= 8) return;
+    const value = parseJsonContainer(rawValue);
+    if (Array.isArray(value)) {
+      parts.push(`${path}=array(${value.length})`);
+      if (value.length > 0) visit(value[0], `${path}[0]`, depth + 1);
+      return;
+    }
+    if (!isRecord(value) || visited.has(value)) {
+      if (value === null) parts.push(`${path}=null`);
+      else if (!isRecord(value)) parts.push(`${path}=${typeof value}`);
+      return;
+    }
+    visited.add(value);
+    const keys = Object.keys(value).filter((key) => key !== "_links" && key !== "links");
+    const gemKeys = keys.filter((key) => key.toLowerCase().startsWith("sum_mmerv_"));
+    parts.push(`${path}=object{${keys.slice(0, 14).join(",")}${keys.length > 14 ? ",…" : ""}}`);
+    if (gemKeys.length) parts.push(`${path} gemKeys={${gemKeys.join(",")}}`);
+
+    const preferred = ["data", "stats", "statistics", "results", "items", "values", "attributes"];
+    for (const key of preferred) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) {
+        visit(value[key], `${path}.${key}`, depth + 1);
+        if (parts.length >= 8) return;
+      }
+    }
+  }
+
+  visit(payload, "root", 0);
+  return parts.join("; ") || "structure vide";
+}
+
+/**
+ * Associe les compteurs de gemmes au tour le plus proche dans l'arbre JSON.
+ * L'API peut répondre sous la forme { data: { turn, timestamp, stats: {...} } },
+ * { data: [...] } ou avec des conteneurs supplémentaires entre le tour et stats.
+ */
+function collectGlobalStatsRecords(payload: unknown): GlobalStatsRecord[] {
+  const found: GlobalStatsRecord[] = [];
+  const visited = new Set<object>();
+
+  function visit(rawValue: unknown, ancestors: Record<string, unknown>[], depth: number): void {
+    if (depth > 10 || rawValue === null || rawValue === undefined) return;
+    const value = parseJsonContainer(rawValue);
+
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child, ancestors, depth + 1);
+      return;
+    }
+    if (!isRecord(value) || visited.has(value)) return;
+    visited.add(value);
+
+    const stats = directGlobalGemStats(value);
+    if (stats) {
+      const contexts = [...ancestors, value];
+      let turn: number | null = null;
+      let turnRecord: Record<string, unknown> | null = null;
+
+      // Recherche du tour du nœud courant vers ses parents, pour gérer les
+      // réponses où les compteurs et les métadonnées sont séparés.
+      for (let index = contexts.length - 1; index >= 0; index -= 1) {
+        const parsedTurn = readTurn(contexts[index]);
+        if (parsedTurn !== null) {
+          turn = parsedTurn;
+          turnRecord = contexts[index];
+          break;
+        }
+      }
+
+      if (turn !== null && turnRecord) {
+        const metadataRecord = [...contexts].reverse().find((item) =>
+          item.timestamp !== undefined && item.timestamp !== null,
+        ) ?? turnRecord;
+        found.push({ record: metadataRecord, turn, stats });
+      }
+    }
+
+    const nextAncestors = [...ancestors, value];
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "_links" || key === "links") continue;
+      if (child !== null && typeof child === "object") {
+        visit(child, nextAncestors, depth + 1);
+      } else if (typeof child === "string" && (child.trim().startsWith("{") || child.trim().startsWith("["))) {
+        visit(child, nextAncestors, depth + 1);
+      }
+    }
+  }
+
+  visit(payload, [], 0);
+  return found;
+}
+
+type GlobalStatsIndexRecord = {
+  record: Record<string, unknown>;
+  turn: number;
+};
+
+/**
+ * L'endpoint /games/current/stats est un index, pas toujours un endpoint de détail.
+ * Dans cette forme, data contient une liste de { turn, timestamp } ; les compteurs
+ * sont fournis par /games/current/stats/{turn}.
+ */
+function collectGlobalStatsIndexRecords(payload: unknown): GlobalStatsIndexRecord[] {
+  const found: GlobalStatsIndexRecord[] = [];
+  const visited = new Set<object>();
+
+  function explicitTurn(record: Record<string, unknown>): number | null {
+    const value = record.turn ?? record.game_turn ?? record.gameTurn ?? record.turnNumber
+      ?? record.turn_id ?? record.cycle ?? record.cycleNumber ?? record.tour;
+    const parsed = parseFiniteNumber(value);
+    return parsed !== null && parsed >= 0 ? Math.trunc(parsed) : null;
+  }
+
+  function visit(rawValue: unknown, depth: number): void {
+    if (depth > 8 || rawValue === null || rawValue === undefined) return;
+    const value = parseJsonContainer(rawValue);
+
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child, depth + 1);
+      return;
+    }
+    if (!isRecord(value) || visited.has(value)) return;
+    visited.add(value);
+
+    const turn = explicitTurn(value);
+    if (turn !== null) {
+      found.push({ record: value, turn });
+      return;
+    }
+
+    for (const key of ["data", "results", "items", "records", "entries", "collection"]) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) visit(value[key], depth + 1);
+    }
+  }
+
+  visit(payload, 0);
+  return found;
+}
+
+export type IndexedAnathasStatsTurn = {
+  turn: number;
+  timestamp: number | null;
+  /** Présent lorsque l'index contient déjà les compteurs détaillés. */
+  stats?: LatestAnathasStats;
+};
+
+function normalizeGlobalStatsRecord(
+  record: GlobalStatsRecord,
+  fallbackTimestamp?: unknown,
+): LatestAnathasStats {
+  const normalized: Record<GlobalGemStatKey, string | number | null> = {} as Record<GlobalGemStatKey, string | number | null>;
+  for (const key of GLOBAL_GEM_STAT_KEYS) {
+    const value = record.stats[key];
+    normalized[key] = parseFiniteNumber(value) !== null && (typeof value === "string" || typeof value === "number")
+      ? value
+      : null;
+  }
+  const rawTimestamp = record.record.timestamp ?? fallbackTimestamp;
+  const parsedTimestamp = parseFiniteNumber(rawTimestamp);
+  return {
+    turn: record.turn,
+    timestamp: parsedTimestamp === null ? null : Math.trunc(parsedTimestamp),
+    stats: normalized,
+  };
+}
+
+/**
+ * Retourne tous les tours publiés par l'index des statistiques Anathas.
+ * L'index est généralement une collection de résumés { turn, timestamp } ;
+ * certaines versions peuvent toutefois y inclure directement les compteurs.
+ */
+export async function getAvailableAnathasStatsTurns(): Promise<IndexedAnathasStatsTurn[]> {
+  const response = await requestAnathasResponse("/games/current/stats");
+  const payload = response.payload;
+  const byTurn = new Map<number, IndexedAnathasStatsTurn>();
+
+  // On conserve tous les tours de l'index même si certains objets ont déjà
+  // les compteurs et d'autres ne contiennent que { turn, timestamp }.
+  for (const entry of collectGlobalStatsIndexRecords(payload)) {
+    const parsedTimestamp = parseFiniteNumber(entry.record.timestamp);
+    byTurn.set(entry.turn, {
+      turn: entry.turn,
+      timestamp: parsedTimestamp === null ? null : Math.trunc(parsedTimestamp),
+    });
+  }
+
+  for (const record of collectGlobalStatsRecords(payload)) {
+    const stats = normalizeGlobalStatsRecord(record);
+    const hasEveryGemCounter = GLOBAL_GEM_STAT_KEYS.every((key) => stats.stats[key] !== null);
+    const existing = byTurn.get(record.turn);
+    byTurn.set(record.turn, {
+      turn: record.turn,
+      timestamp: stats.timestamp ?? existing?.timestamp ?? null,
+      ...(hasEveryGemCounter ? { stats } : {}),
+    });
+  }
+
+  if (byTurn.size === 0) {
+    throw new AnathasApiError(
+      `L'index des statistiques globales Anathas ne contient aucun tour exploitable. Structure observée (clés uniquement) : ${describeGlobalStatsShape(payload)}.`,
+      502,
+    );
+  }
+  return [...byTurn.values()].sort((a, b) => a.turn - b.turn);
+}
+
+/** Charge les compteurs détaillés d'un tour précis, sans jamais substituer un autre tour. */
+export async function getAnathasGlobalStatsForTurn(
+  turn: number,
+  fallbackTimestamp?: number | null,
+): Promise<LatestAnathasStats> {
+  if (!Number.isInteger(turn) || turn < 0) {
+    throw new AnathasApiError(`Numéro de tour Anathas invalide : ${turn}.`, 400);
+  }
+  const detailResponse = await requestAnathasResponse(
+    `/games/current/stats/${encodeURIComponent(String(turn))}`,
+  );
+  const detailRecords = collectGlobalStatsRecords(detailResponse.payload);
+  const detailMatch = detailRecords.find((record) => record.turn === turn);
+  if (!detailMatch) {
+    const availableTurns = detailRecords.map((record) => record.turn).join(", ") || "aucun";
+    throw new AnathasApiError(
+      `Anathas a fourni le détail demandé pour le tour ${turn}, mais les compteurs de ce même tour sont introuvables (tours détaillés détectés : ${availableTurns}). Structure du détail (clés uniquement) : ${describeGlobalStatsShape(detailResponse.payload)}.`,
+      502,
+    );
+  }
+  const normalized = normalizeGlobalStatsRecord(detailMatch, fallbackTimestamp);
+  const missingCounters = GLOBAL_GEM_STAT_KEYS.filter((key) => normalized.stats[key] === null);
+  if (missingCounters.length > 0) {
+    throw new AnathasApiError(
+      `Le détail Anathas du tour ${turn} ne contient pas tous les compteurs de pierres attendus : ${missingCounters.join(", ")}.`,
+      502,
+    );
+  }
+  return normalized;
+}
+
+/** Statistiques globales du cycle le plus récent (les huit compteurs sont conservés sans arrondi). */
+export async function getLatestAnathasStats(): Promise<LatestAnathasStats> {
+  const turns = await getAvailableAnathasStatsTurns();
+  const latest = turns.at(-1);
+  if (!latest) {
+    throw new AnathasApiError("L'index des statistiques globales Anathas ne contient aucun tour.", 502);
+  }
+  return latest.stats ?? getAnathasGlobalStatsForTurn(latest.turn, latest.timestamp);
 }

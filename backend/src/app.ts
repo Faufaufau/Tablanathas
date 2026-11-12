@@ -9,7 +9,9 @@ import { dashboardRouter } from "./routes/dashboard.routes.js";
 import { anathasRouter } from "./routes/anathas.routes.js";
 import { configRouter } from "./routes/config.routes.js";
 import { adminRouter } from "./routes/admin.routes.js";
+import { worldRouter } from "./routes/world.routes.js";
 import { AnathasApiError } from "./services/anathas.service.js";
+import { usageMetricsMiddleware } from "./middleware/usage-metrics.js";
 
 export const app = express();
 const PgSession = connectPgSimple(session);
@@ -23,6 +25,9 @@ app.use(cors({
   credentials: true,
 }));
 app.use(express.json({ limit: "100kb" }));
+// Le compteur est installé avant le store de session afin d'inclure ses requêtes SQL.
+// L'enregistrement final est différé via waitUntil dans le Worker.
+app.use("/api", usageMetricsMiddleware);
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   next();
@@ -56,6 +61,7 @@ app.get("/api/health", (_req, res) => {
 app.use("/api/auth", authRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/anathas", anathasRouter);
+app.use("/api/world", worldRouter);
 app.use("/api/config", configRouter);
 app.use("/api", dashboardRouter);
 
@@ -78,7 +84,7 @@ app.use((error: unknown, _req: express.Request, res: express.Response, _next: ex
       error: "Le schéma des captures Anathas manque. Pour une base neuve, exécute backend/sql/production-bootstrap.sql ; pour une base existante, applique les migrations incrémentales correspondant à cette version.",
     });
   }
-  if (databaseError?.code === "42P01" && /user_game_settings|user_scenarios|user_scenario_economic_parameters|user_scenario_player_overrides/.test(databaseError.message ?? "")) {
+  if (databaseError?.code === "42P01" && /user_game_settings|user_scenarios|user_scenario_economic_parameters|user_scenario_player_overrides|user_scenario_player_settings|user_api_activity_daily|user_country_notes|anathas_global_gem_stats/.test(databaseError.message ?? "")) {
     return res.status(503).json({
       error: "Le schéma des paramètres personnels manque. Initialise une base neuve avec backend/sql/production-bootstrap.sql ou applique les migrations incrémentales adaptées à la version de ta base.",
     });

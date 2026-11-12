@@ -10,6 +10,7 @@ import {
 
 import type { PlayerHistoryPoint } from '../types/history'
 import { formatNumber } from '../utils/numberFormat'
+import { getRegularCycleTicks } from '../utils/chartTicks'
 
 type ChartPoint = { tour: number } & Record<string, number | null>
 type Series = { key: string; label: string; color: string }
@@ -62,6 +63,8 @@ function HistoryChart({
   compactFractionDigits = 1,
   yAxisFormatter,
   valueFormatter,
+  yMin,
+  yMax,
 }: {
   title: string
   data: ChartPoint[]
@@ -71,8 +74,11 @@ function HistoryChart({
   compactFractionDigits?: number
   yAxisFormatter?: (value: number) => string
   valueFormatter?: (value: number) => string
+  yMin?: number
+  yMax?: number
 }) {
   const hasValues = series.some((item) => data.some((point) => typeof point[item.key] === 'number'))
+  const cycleTicks = getRegularCycleTicks(data.map((point) => point.tour))
   return (
     <article className="history-chart">
       <h3>{title}</h3>
@@ -80,12 +86,13 @@ function HistoryChart({
         <ResponsiveContainer width="100%" height={260}>
           <LineChart data={data} margin={{ top: 12, right: 18, bottom: 8, left: 4 }}>
             <CartesianGrid stroke="#293550" strokeDasharray="3 3" />
-            <XAxis dataKey="tour" stroke="#98a5c1" tickFormatter={(v) => `C${formatNumber(v)}`} />
+            <XAxis dataKey="tour" type="number" domain={['dataMin', 'dataMax']} ticks={cycleTicks} allowDecimals={false} interval={0} stroke="#98a5c1" tickFormatter={(v) => `C${formatNumber(v)}`} />
             <YAxis
               stroke="#98a5c1"
               reversed={reversedRank}
               allowDecimals={!reversedRank}
-              domain={reversedRank ? [1, 'auto'] : ['auto', 'auto']}
+              domain={reversedRank ? [yMin ?? 1, yMax ?? 'auto'] : [yMin ?? 'auto', yMax ?? 'auto']}
+              allowDataOverflow={yMin !== undefined || yMax !== undefined}
               tickFormatter={yAxisFormatter ?? (compact ? (v) => compactAxis(v, compactFractionDigits) : undefined)}
               width={compact || yAxisFormatter ? 104 : 72}
             />
@@ -124,17 +131,22 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 export default function PlayerHistoryCharts({ history, playerName, selectedTurn, scenarioName }: PlayerHistoryChartsProps) {
   const orderedHistory = [...history].sort((a, b) => Number(a.game_turn) - Number(b.game_turn))
-  const data: ChartPoint[] = orderedHistory.map((point) => ({
+  const selectedTurnNumber = selectedTurn.trim() === '' ? Number.NaN : Number(selectedTurn)
+  const hasSelectedTurn = Number.isFinite(selectedTurnNumber)
+  // En vue historique, une courbe ne doit jamais montrer de données postérieures au tour consulté.
+  const visibleHistory = hasSelectedTurn
+    ? orderedHistory.filter((point) => Number(point.game_turn) <= selectedTurnNumber)
+    : orderedHistory
+  const data: ChartPoint[] = visibleHistory.map((point) => ({
     tour: Number(point.game_turn),
-    rentabilite: numeric(point.tech_profitability),
-    rangRentabilite: numeric(point.profitability_rank),
-    rangRentabilitePlus1: numeric(point.projected_profitability_rank),
-    rangRentabilitePlus10: numeric(point.profitability_10_turn_rank),
     potentielEco: numeric(point.max_economic_potential_billion),
-    rangEco: numeric(point.economic_potential_rank),
+    rangEco: numeric(point.economic_potential_rank) !== null && Number(point.economic_potential_rank) > 0 ? numeric(point.economic_potential_rank) : null,
+    progresTech: numeric(point.tech_progress_score),
+    rangProgresTech: numeric(point.tech_progress_rank) !== null && Number(point.tech_progress_rank) > 0 ? numeric(point.tech_progress_rank) : null,
     agricultureTech: numeric(point.agriculture_tech),
     industrieTech: numeric(point.industry_tech),
     commerceTech: numeric(point.commerce_tech),
+    techSup: numeric(point.estimated_tech_sup_level),
     educationPrimaire: numeric(point.education_primary_pct),
     educationSecondaire: numeric(point.education_secondary_pct),
     educationSuperieure: numeric(point.education_higher_pct),
@@ -143,8 +155,9 @@ export default function PlayerHistoryCharts({ history, playerName, selectedTurn,
     territoire: numeric(point.land_size),
     pollution: numeric(point.pollution),
   }))
-  const selectedPoint = orderedHistory.find((point) => String(point.game_turn) === selectedTurn)
-    ?? orderedHistory[orderedHistory.length - 1]
+  const selectedPoint = hasSelectedTurn
+    ? orderedHistory.find((point) => Number(point.game_turn) === selectedTurnNumber) ?? null
+    : orderedHistory[orderedHistory.length - 1] ?? null
 
   const scenarioValues = selectedPoint ? [
     { label: 'Agriculture', value: selectedPoint.agriculture_scenario_billion },
@@ -164,6 +177,7 @@ export default function PlayerHistoryCharts({ history, playerName, selectedTurn,
             <p className="eyebrow">POTENTIEL ÉCONOMIQUE</p>
             <h2>Économie</h2>
             <p>{playerName} · tour sélectionné : {selectedTurn ? formatNumber(selectedTurn) : '—'} · hypothèses : {scenarioName || 'scénario par défaut'}</p>
+            <p>Les courbes s’arrêtent au tour consulté ; les indicateurs et scénarios correspondent à ce tour.</p>
           </div>
         </div>
         <div className="detail-stat-grid history-summary-grid">
@@ -186,10 +200,10 @@ export default function PlayerHistoryCharts({ history, playerName, selectedTurn,
             </div>
           )}
         </div>
-        {orderedHistory.length === 0 ? <p className="history-empty">Aucune donnée historique disponible.</p> : (
+        {visibleHistory.length === 0 ? <p className="history-empty">Aucune donnée historique disponible jusqu’à ce tour.</p> : (
           <div className="history-grid">
-            <HistoryChart title="Évolution du potentiel économique" data={data} series={[{ key: 'potentielEco', label: 'Potentiel économique (G)', color: '#ffbd69' }]} yAxisFormatter={economicAxis} valueFormatter={economicAxis} />
-            <HistoryChart title="Évolution du rang économique" data={data} series={[{ key: 'rangEco', label: 'Rang économique', color: '#c49bff' }]} reversedRank />
+            <HistoryChart title="Évolution du potentiel économique" data={data} series={[{ key: 'potentielEco', label: 'Potentiel économique (G)', color: '#ffbd69' }]} yAxisFormatter={economicAxis} valueFormatter={economicAxis} yMin={0} />
+            <HistoryChart title="Évolution du rang économique" data={data} series={[{ key: 'rangEco', label: 'Rang économique', color: '#c49bff' }]} reversedRank yMin={1} />
           </div>
         )}
       </section>
@@ -199,24 +213,23 @@ export default function PlayerHistoryCharts({ history, playerName, selectedTurn,
           <div>
             <p className="eyebrow">RENDEMENT ET RECHERCHE</p>
             <h2>Technologie</h2>
-            <p>Rentabilité et rangs, avec les trois branches technologiques.</p>
+            <p>Progrès technologique pondéré et classement parmi les pays, avec les trois branches technologiques.</p>
           </div>
         </div>
         <div className="detail-stat-grid history-summary-grid">
-          <Stat label="Rentabilité actuelle" value={formatValue(selectedPoint?.tech_profitability, 1)} />
-          <Stat label="Rang technologique" value={formatValue(selectedPoint?.profitability_rank, 0)} />
-          <Stat label="Rang projeté à +1 tour" value={formatValue(selectedPoint?.projected_profitability_rank, 0)} />
-          <Stat label="Rang projeté à +10 tours" value={formatValue(selectedPoint?.profitability_10_turn_rank, 0)} />
+          <Stat label="Progrès technologique" value={`${formatValue(selectedPoint?.tech_progress_score, 2)} PTech`} />
+          <Stat label="Rang par progrès technologique" value={formatValue(selectedPoint?.tech_progress_rank, 0)} />
         </div>
-        {orderedHistory.length === 0 ? <p className="history-empty">Aucune donnée historique disponible.</p> : (
+        {visibleHistory.length === 0 ? <p className="history-empty">Aucune donnée historique disponible jusqu’à ce tour.</p> : (
           <div className="history-grid">
-            <HistoryChart title="Évolution de la rentabilité" data={data} series={[{ key: 'rentabilite', label: 'Rentabilité', color: '#8da8ff' }]} />
-            <HistoryChart title="Évolution du classement par rentabilité" data={data} series={[{ key: 'rangRentabilite', label: 'Rang par rentabilité', color: '#67d6b3' }]} reversedRank />
-            <HistoryChart title="Évolution des trois niveaux technologiques" data={data} series={[
+            <HistoryChart title="Évolution du progrès technologique" data={data} series={[{ key: 'progresTech', label: 'Progrès technologique (PTech)', color: '#8da8ff' }]} yMin={0} />
+            <HistoryChart title="Évolution du classement par progrès technologique" data={data} series={[{ key: 'rangProgresTech', label: 'Rang par progrès technologique', color: '#67d6b3' }]} reversedRank yMin={1} />
+            <HistoryChart title="Évolution des niveaux technologiques" data={data} series={[
               { key: 'agricultureTech', label: 'Agriculture', color: '#78cf8a' },
               { key: 'industrieTech', label: 'Industrie', color: '#8da8ff' },
               { key: 'commerceTech', label: 'Commerce', color: '#ffbd69' },
-            ]} compact />
+              { key: 'techSup', label: 'Technologie supérieure', color: '#c49bff' },
+            ]} compact yMin={0} />
           </div>
         )}
       </section>
@@ -229,17 +242,17 @@ export default function PlayerHistoryCharts({ history, playerName, selectedTurn,
             <p>Évolution des paramètres démographiques, sociaux et territoriaux.</p>
           </div>
         </div>
-        {orderedHistory.length === 0 ? <p className="history-empty">Aucune donnée historique disponible.</p> : (
+        {visibleHistory.length === 0 ? <p className="history-empty">Aucune donnée historique disponible jusqu’à ce tour.</p> : (
           <div className="history-grid">
             <HistoryChart title="Évolution des taux d’éducation" data={data} series={[
               { key: 'educationPrimaire', label: 'Primaire (%)', color: '#8da8ff' },
               { key: 'educationSecondaire', label: 'Secondaire (%)', color: '#67d6b3' },
               { key: 'educationSuperieure', label: 'Supérieure (%)', color: '#ffbd69' },
-            ]} />
-            <HistoryChart title="Évolution de la population" data={data} series={[{ key: 'population', label: 'Population', color: '#8da8ff' }]} compact />
-            <HistoryChart title="Évolution du bonheur" data={data} series={[{ key: 'bonheur', label: 'Bonheur', color: '#ffbd69' }]} />
+            ]} yMin={0} />
+            <HistoryChart title="Évolution de la population" data={data} series={[{ key: 'population', label: 'Population', color: '#8da8ff' }]} compact yMin={0} />
+            <HistoryChart title="Évolution du bonheur" data={data} series={[{ key: 'bonheur', label: 'Bonheur', color: '#ffbd69' }]} yMin={0} yMax={100} />
             <HistoryChart title="Évolution du territoire" data={data} series={[{ key: 'territoire', label: 'Superficie', color: '#67d6b3' }]} compact />
-            <HistoryChart title="Évolution de la pollution" data={data} series={[{ key: 'pollution', label: 'Pollution', color: '#c49bff' }]} compact compactFractionDigits={2} />
+            <HistoryChart title="Évolution de la pollution" data={data} series={[{ key: 'pollution', label: 'Pollution', color: '#c49bff' }]} compact compactFractionDigits={2} yMin={0} />
           </div>
         )}
       </section>

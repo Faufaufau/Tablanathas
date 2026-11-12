@@ -6,6 +6,29 @@ export type ManagedUser = {
   email: string | null
   role: 'admin' | 'user'
   created_at: string
+  api_requests_30d: string | number
+  db_statements_30d: string | number
+  analysis_requests_30d: string | number
+  errors_30d: string | number
+  last_activity: string | null
+}
+
+export type AdminUsage = {
+  today: { api_requests: string; db_statements: string; analysis_requests: string; errors: string; active_users: string }
+  month: { api_requests: string; db_statements: string; analysis_requests: string; errors: string }
+  daily: Array<{ day: string; api_requests: string; db_statements: string; analysis_requests: string }>
+  freeLimits: {
+    cloudflareWorkerRequestsPerDay: number
+    cloudflareCpuMsPerHttpRequest: number
+    cloudflareCpuMsPerCron: number
+    cloudflareSubrequestsPerInvocation: number
+    cloudflareCronTriggersPerAccount: number
+    hyperdriveStatementsPerDay: number
+    neonCuHoursPerMonth: number
+    neonStorageGbPerProject: number
+    neonPublicTransferGbPerMonth: number
+  }
+  measurementNotes: { apiRequests: string; dbStatements: string; analysisRequests: string; cpuAndNeon: string }
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -24,8 +47,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export function getManagedUsers() { return request<{ users: ManagedUser[] }>('/api/admin/users') }
+export function getAdminUsage() { return request<AdminUsage>('/api/admin/usage') }
 export function createManagedUser(input: { username: string; email: string | null; password: string }) {
   return request<{ user: ManagedUser }>('/api/admin/users', { method: 'POST', body: JSON.stringify(input) })
+}
+export function updateManagedUser(userId: string | number, input: { username?: string; role?: 'admin' | 'user'; password?: string }) {
+  return request<{ user: ManagedUser }>('/api/admin/users/' + encodeURIComponent(String(userId)), { method: 'PATCH', body: JSON.stringify(input) })
 }
 export function deleteManagedUser(userId: string | number) {
   return request<{ deleted: boolean; user_id: string }>('/api/admin/users/' + encodeURIComponent(String(userId)), { method: 'DELETE' })

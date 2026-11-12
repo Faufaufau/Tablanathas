@@ -550,8 +550,12 @@ CREATE OR REPLACE VIEW public.v_player_dashboard AS
             c.population_after_20pct_floor_move,
             c.projected_education_cost,
             c.profitability_10_turns,
-            rank() OVER (PARTITION BY c.game_id, c.game_turn ORDER BY c.tech_profitability DESC) AS profitability_rank,
-            rank() OVER (PARTITION BY c.game_id, c.game_turn ORDER BY c.projected_profitability DESC) AS projected_profitability_rank,
+            CASE WHEN c.tech_profitability IS NULL THEN NULL::bigint
+                 ELSE rank() OVER (PARTITION BY c.game_id, c.game_turn ORDER BY c.tech_profitability DESC NULLS LAST)
+            END AS profitability_rank,
+            CASE WHEN c.projected_profitability IS NULL THEN NULL::bigint
+                 ELSE rank() OVER (PARTITION BY c.game_id, c.game_turn ORDER BY c.projected_profitability DESC NULLS LAST)
+            END AS projected_profitability_rank,
             CASE WHEN c.profitability_10_turns IS NULL THEN NULL ELSE rank() OVER (PARTITION BY c.game_id, c.game_turn ORDER BY c.profitability_10_turns DESC NULLS LAST) END AS profitability_10_turn_rank,
             rank() OVER (PARTITION BY c.game_id, c.game_turn ORDER BY c.max_economic_potential_billion DESC) AS economic_potential_rank
            FROM calculated c
@@ -1897,6 +1901,185 @@ INSERT INTO public.schema_migrations(migration_id)
 VALUES ('011_economic_population_factor_and_presets')
 ON CONFLICT (migration_id) DO NOTHING;
 
+-- ===== 012_persistent_player_settings_and_tech_sup =====
+-- Tablanathas — paramètres permanents par joueur/scénario et niveaux de technologies supérieures.
+-- À exécuter une seule fois sur une base existante après le schéma multiutilisateur / 011.
+-- Migration additive : les anciens overrides par tour sont conservés et copiés vers
+-- la nouvelle configuration persistante en prenant la dernière configuration connue.
+
+
+CREATE TABLE IF NOT EXISTS public.user_scenario_player_settings (
+    scenario_id bigint NOT NULL,
+    game_id bigint NOT NULL,
+    player_id bigint NOT NULL,
+
+    -- Répartition proportionnelle des zones. Les ratios sont appliqués au total de
+    -- zones de chaque capture, plutôt que de conserver un nombre absolu par tour.
+    agricultural_zones_pct numeric(10,6),
+    habitable_zones_pct numeric(10,6),
+    industrial_zones_pct numeric(10,6),
+    commercial_zones_pct numeric(10,6),
+
+    budget_200_enabled boolean NOT NULL DEFAULT false,
+    dense_residential_zones_enabled boolean NOT NULL DEFAULT true,
+    social_integration_pact_enabled boolean NOT NULL DEFAULT false,
+    reduced_holidays_enabled boolean NOT NULL DEFAULT false,
+    forest_exploitation_enabled boolean NOT NULL DEFAULT false,
+    industrial_zone_housing_enabled boolean NOT NULL DEFAULT false,
+
+    tech_sup_cohesion_level integer NOT NULL DEFAULT 0,
+    tech_sup_productivity_level integer NOT NULL DEFAULT 0,
+    tech_sup_profit_level integer NOT NULL DEFAULT 0,
+
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+
+    CONSTRAINT user_scenario_player_settings_pkey
+        PRIMARY KEY (scenario_id, game_id, player_id),
+    CONSTRAINT user_scenario_player_settings_scenario_game_fkey
+        FOREIGN KEY (scenario_id, game_id)
+        REFERENCES public.user_scenarios(scenario_id, game_id) ON DELETE CASCADE,
+    CONSTRAINT user_scenario_player_settings_membership_fkey
+        FOREIGN KEY (game_id, player_id)
+        REFERENCES public.game_players(game_id, player_id) ON DELETE CASCADE,
+    CONSTRAINT chk_usps_zone_percentages CHECK (
+        (agricultural_zones_pct IS NULL AND habitable_zones_pct IS NULL
+          AND industrial_zones_pct IS NULL AND commercial_zones_pct IS NULL)
+        OR
+        (agricultural_zones_pct IS NOT NULL AND habitable_zones_pct IS NOT NULL
+          AND industrial_zones_pct IS NOT NULL AND commercial_zones_pct IS NOT NULL
+          AND agricultural_zones_pct BETWEEN 0 AND 100
+          AND habitable_zones_pct BETWEEN 0 AND 100
+          AND industrial_zones_pct BETWEEN 0 AND 100
+          AND commercial_zones_pct BETWEEN 0 AND 100
+          AND agricultural_zones_pct + habitable_zones_pct
+              + industrial_zones_pct + commercial_zones_pct <= 100.00001)
+    ),
+    CONSTRAINT chk_usps_tech_sup_nonnegative CHECK (
+        tech_sup_cohesion_level >= 0
+        AND tech_sup_productivity_level >= 0
+        AND tech_sup_profit_level >= 0
+    )
+);
+
+ALTER TABLE public.user_scenario_player_settings
+    ALTER COLUMN agricultural_zones_pct DROP NOT NULL,
+    ALTER COLUMN habitable_zones_pct DROP NOT NULL,
+    ALTER COLUMN industrial_zones_pct DROP NOT NULL,
+    ALTER COLUMN commercial_zones_pct DROP NOT NULL;
+
+ALTER TABLE public.user_scenario_player_settings
+    DROP CONSTRAINT IF EXISTS chk_usps_zone_percentages;
+ALTER TABLE public.user_scenario_player_settings
+    ADD CONSTRAINT chk_usps_zone_percentages CHECK (
+        (agricultural_zones_pct IS NULL AND habitable_zones_pct IS NULL
+          AND industrial_zones_pct IS NULL AND commercial_zones_pct IS NULL)
+        OR
+        (agricultural_zones_pct IS NOT NULL AND habitable_zones_pct IS NOT NULL
+          AND industrial_zones_pct IS NOT NULL AND commercial_zones_pct IS NOT NULL
+          AND agricultural_zones_pct BETWEEN 0 AND 100
+          AND habitable_zones_pct BETWEEN 0 AND 100
+          AND industrial_zones_pct BETWEEN 0 AND 100
+          AND commercial_zones_pct BETWEEN 0 AND 100
+          AND agricultural_zones_pct + habitable_zones_pct
+              + industrial_zones_pct + commercial_zones_pct <= 100.00001)
+    );
+
+
+COMMENT ON COLUMN public.user_scenario_player_settings.agricultural_zones_pct IS
+    'Ratio local des zones agricoles ; NULL signifie hériter du ratio global Config.';
+COMMENT ON COLUMN public.user_scenario_player_settings.habitable_zones_pct IS
+    'Ratio local des zones habitables ; NULL signifie hériter du ratio global Config.';
+COMMENT ON COLUMN public.user_scenario_player_settings.industrial_zones_pct IS
+    'Ratio local des zones industrielles ; NULL signifie hériter du ratio global Config.';
+COMMENT ON COLUMN public.user_scenario_player_settings.commercial_zones_pct IS
+    'Ratio local des zones commerciales ; NULL signifie hériter du ratio global Config.';
+
+CREATE INDEX IF NOT EXISTS idx_user_scenario_player_settings_player
+    ON public.user_scenario_player_settings(game_id, player_id, scenario_id);
+
+-- Reprise des derniers paramètres saisis dans l'ancienne interface, sans écraser
+-- une configuration persistante qui aurait déjà été créée.
+WITH latest_override AS (
+    SELECT DISTINCT ON (o.scenario_id, o.game_id, o.player_id)
+        o.scenario_id,
+        o.game_id,
+        o.player_id,
+        o.agricultural_zones,
+        o.habitable_zones,
+        o.industrial_zones,
+        o.commercial_zones,
+        o.budget_200_enabled,
+        o.dense_residential_zones_enabled,
+        o.social_integration_pact_enabled,
+        o.reduced_holidays_enabled,
+        o.forest_exploitation_enabled,
+        o.industrial_zone_housing_enabled,
+        o.updated_at,
+        CASE
+          WHEN st.habitable_regions IS NOT NULL
+            THEN GREATEST(FLOOR(GREATEST(st.habitable_regions::numeric, 0) / 20000), 0)
+          ELSE GREATEST(COALESCE(st.total_zones, 0)::numeric, 0)
+        END AS total_zones
+    FROM public.user_scenario_player_overrides o
+    LEFT JOIN public.player_turn_state st
+      ON st.player_id = o.player_id
+     AND st.game_id = o.game_id
+     AND st.game_turn = o.base_game_turn
+    ORDER BY o.scenario_id, o.game_id, o.player_id,
+             o.base_game_turn DESC, o.updated_at DESC
+)
+INSERT INTO public.user_scenario_player_settings (
+    scenario_id, game_id, player_id,
+    agricultural_zones_pct, habitable_zones_pct, industrial_zones_pct, commercial_zones_pct,
+    budget_200_enabled, dense_residential_zones_enabled, social_integration_pact_enabled,
+    reduced_holidays_enabled, forest_exploitation_enabled, industrial_zone_housing_enabled,
+    updated_at
+)
+SELECT
+    o.scenario_id,
+    o.game_id,
+    o.player_id,
+    CASE WHEN o.total_zones > 0
+              AND o.agricultural_zones IS NOT NULL AND o.habitable_zones IS NOT NULL
+              AND o.industrial_zones IS NOT NULL AND o.commercial_zones IS NOT NULL
+         THEN 100::numeric * o.agricultural_zones / o.total_zones
+         ELSE NULL END,
+    CASE WHEN o.total_zones > 0
+              AND o.agricultural_zones IS NOT NULL AND o.habitable_zones IS NOT NULL
+              AND o.industrial_zones IS NOT NULL AND o.commercial_zones IS NOT NULL
+         THEN 100::numeric * o.habitable_zones / o.total_zones
+         ELSE NULL END,
+    CASE WHEN o.total_zones > 0
+              AND o.agricultural_zones IS NOT NULL AND o.habitable_zones IS NOT NULL
+              AND o.industrial_zones IS NOT NULL AND o.commercial_zones IS NOT NULL
+         THEN 100::numeric * o.industrial_zones / o.total_zones
+         ELSE NULL END,
+    CASE WHEN o.total_zones > 0
+              AND o.agricultural_zones IS NOT NULL AND o.habitable_zones IS NOT NULL
+              AND o.industrial_zones IS NOT NULL AND o.commercial_zones IS NOT NULL
+         THEN 100::numeric * o.commercial_zones / o.total_zones
+         ELSE NULL END,
+    COALESCE(o.budget_200_enabled, gs.default_budget_200_enabled, false),
+    COALESCE(o.dense_residential_zones_enabled, gs.default_dense_residential_zones_enabled, true),
+    COALESCE(o.social_integration_pact_enabled, gs.default_social_integration_pact_enabled, false),
+    COALESCE(o.reduced_holidays_enabled, gs.default_reduced_holidays_enabled, false),
+    COALESCE(o.forest_exploitation_enabled, gs.default_forest_exploitation_enabled, false),
+    COALESCE(o.industrial_zone_housing_enabled, gs.default_industrial_zone_housing_enabled, false),
+    COALESCE(o.updated_at, now())
+FROM latest_override o
+LEFT JOIN public.user_game_settings gs
+  ON gs.user_id = (
+       SELECT s.user_id FROM public.user_scenarios s
+       WHERE s.scenario_id = o.scenario_id AND s.game_id = o.game_id
+     )
+ AND gs.game_id = o.game_id
+ON CONFLICT (scenario_id, game_id, player_id) DO NOTHING;
+
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('012_persistent_player_settings_and_tech_sup')
+ON CONFLICT (migration_id) DO NOTHING;
+
 -- Vérification finale du modèle économique réellement attendu par l'application.
 -- Ces contrôles sont exécutés dans la même transaction : en cas d'écart, tout le
 -- bootstrap (schéma, vues, réglages et migrations) est annulé.
@@ -1949,7 +2132,134 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'Bootstrap incomplet : migration 011 non enregistrée.';
   END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.schema_migrations
+    WHERE migration_id = '012_persistent_player_settings_and_tech_sup'
+  ) OR to_regclass('public.user_scenario_player_settings') IS NULL THEN
+    RAISE EXCEPTION 'Bootstrap incomplet : migration 012 ou table des paramètres permanents absente.';
+  END IF;
 END;
 $bootstrap_check$;
+
+
+-- ===== 013_world_analytics_user_activity_notes =====
+
+CREATE OR REPLACE FUNCTION public.estimate_tech_sup_level(
+  p_score numeric,
+  p_population numeric,
+  p_land_size numeric,
+  p_agriculture_tech numeric,
+  p_industry_tech numeric,
+  p_commerce_tech numeric,
+  p_wonder_score numeric DEFAULT 0,
+  p_victories numeric DEFAULT 0,
+  p_defeats numeric DEFAULT 0
+) RETURNS numeric
+LANGUAGE sql
+IMMUTABLE
+PARALLEL SAFE
+AS $$
+  WITH source AS (
+    SELECT p_score AS actual_score, p_population AS population, p_land_size AS land_size,
+           p_agriculture_tech AS agriculture_tech, p_industry_tech AS industry_tech,
+           p_commerce_tech AS commerce_tech, COALESCE(p_wonder_score, 0) AS wonder_score,
+           COALESCE(p_victories, 0) AS victories, COALESCE(p_defeats, 0) AS defeats
+  ), base AS (
+    SELECT source.*,
+      GREATEST(0.5::numeric, 1::numeric + 0.025::numeric * (victories - defeats)) AS victory_defeat_ratio,
+      GREATEST(0::numeric, 4000::numeric * (land_size - 270000::numeric))
+        + 0.5::numeric * population
+        + 600000::numeric * agriculture_tech
+        + 1200000::numeric * industry_tech
+        + 3000000::numeric * commerce_tech
+        + 100000::numeric * wonder_score AS potential_without_tech_sup
+    FROM source
+  ), inverse AS (
+    SELECT base.*,
+      ((500000::numeric + 20000::numeric * POWER(actual_score * 1000::numeric, 0.25::numeric))
+        / NULLIF(victory_defeat_ratio, 0)) AS potential_required_by_real_score
+    FROM base
+  ), estimate AS (
+    SELECT inverse.*,
+      ((potential_required_by_real_score - potential_without_tech_sup) / 10000000::numeric) AS inferred_tech_sup_raw
+    FROM inverse
+  ), candidates AS (
+    SELECT estimate.*,
+      GREATEST(0::numeric, FLOOR(inferred_tech_sup_raw)) AS lower_tech_sup_level,
+      GREATEST(0::numeric, CEIL(inferred_tech_sup_raw)) AS upper_tech_sup_level
+    FROM estimate
+  ), candidate_scores AS (
+    SELECT candidates.*,
+      ROUND(GREATEST(1::numeric, POWER(GREATEST(1::numeric,
+        (potential_without_tech_sup + 10000000::numeric * lower_tech_sup_level)
+          * victory_defeat_ratio - 500000::numeric) / 20000::numeric, 4::numeric) / 1000::numeric)) AS lower_candidate_score,
+      ROUND(GREATEST(1::numeric, POWER(GREATEST(1::numeric,
+        (potential_without_tech_sup + 10000000::numeric * upper_tech_sup_level)
+          * victory_defeat_ratio - 500000::numeric) / 20000::numeric, 4::numeric) / 1000::numeric)) AS upper_candidate_score
+    FROM candidates
+  ), chosen AS (
+    SELECT candidate_scores.*,
+      CASE WHEN ABS(lower_candidate_score - actual_score) <= ABS(upper_candidate_score - actual_score)
+        THEN lower_tech_sup_level ELSE upper_tech_sup_level END AS tech_sup_level
+    FROM candidate_scores
+  )
+  SELECT CASE
+    WHEN actual_score IS NULL OR actual_score <= 0 OR population IS NULL OR land_size IS NULL
+      OR agriculture_tech IS NULL OR industry_tech IS NULL OR commerce_tech IS NULL
+    THEN NULL::numeric
+    ELSE tech_sup_level
+  END
+  FROM chosen;
+$$;
+
+COMMENT ON FUNCTION public.estimate_tech_sup_level(numeric,numeric,numeric,numeric,numeric,numeric,numeric,numeric,numeric) IS
+  'Estime le niveau technologique supérieur non ventilé à partir du score observé Anathas ; suit le même modèle que la fiche Détails.';
+
+CREATE TABLE public.user_api_activity_daily (
+  activity_date date NOT NULL,
+  user_id bigint NOT NULL REFERENCES public.app_users(user_id) ON DELETE CASCADE,
+  method text NOT NULL,
+  route_key text NOT NULL,
+  request_count bigint NOT NULL DEFAULT 0 CHECK (request_count >= 0),
+  error_count bigint NOT NULL DEFAULT 0 CHECK (error_count >= 0),
+  db_statement_count bigint NOT NULL DEFAULT 0 CHECK (db_statement_count >= 0),
+  analysis_request_count bigint NOT NULL DEFAULT 0 CHECK (analysis_request_count >= 0),
+  duration_total_ms bigint NOT NULL DEFAULT 0 CHECK (duration_total_ms >= 0),
+  duration_max_ms integer NOT NULL DEFAULT 0 CHECK (duration_max_ms >= 0),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (activity_date, user_id, method, route_key)
+);
+CREATE INDEX idx_user_api_activity_user_date ON public.user_api_activity_daily(user_id, activity_date DESC);
+CREATE INDEX idx_user_api_activity_date ON public.user_api_activity_daily(activity_date DESC);
+CREATE TABLE public.user_country_notes (
+  user_id bigint NOT NULL REFERENCES public.app_users(user_id) ON DELETE CASCADE,
+  game_id bigint NOT NULL REFERENCES public.games(game_id) ON DELETE CASCADE,
+  player_id bigint NOT NULL REFERENCES public.players(player_id) ON DELETE CASCADE,
+  note varchar(1000) NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, game_id, player_id),
+  CONSTRAINT user_country_notes_length_check CHECK (char_length(note) <= 1000)
+);
+CREATE INDEX idx_user_country_notes_player ON public.user_country_notes(game_id, player_id);
+CREATE TABLE public.anathas_global_gem_stats (
+  game_id bigint NOT NULL REFERENCES public.games(game_id) ON DELETE CASCADE,
+  game_turn integer NOT NULL CHECK (game_turn >= 0),
+  source_timestamp bigint,
+  amethyst numeric(30, 6) DEFAULT 0,
+  emerald numeric(30, 6) DEFAULT 0,
+  onyx numeric(30, 6) DEFAULT 0,
+  gold numeric(30, 6) DEFAULT 0,
+  platinum numeric(30, 6) DEFAULT 0,
+  ruby numeric(30, 6) DEFAULT 0,
+  sapphire numeric(30, 6) DEFAULT 0,
+  topaz numeric(30, 6) DEFAULT 0,
+  captured_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (game_id, game_turn)
+);
+CREATE INDEX idx_anathas_global_gem_stats_turn ON public.anathas_global_gem_stats(game_turn DESC);
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('013_world_analytics_user_activity_notes')
+ON CONFLICT (migration_id) DO NOTHING;
 
 COMMIT;
