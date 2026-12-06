@@ -223,3 +223,164 @@
   font-size: 0.85rem;
   font-weight: 650;
 }
+
+
+/* v4.3.39 — espacements harmonisés de Configuration. */
+.config-page .config-parameter-section {
+  margin: 14px var(--content-gutter) 18px;
+  padding: 14px 14px 16px;
+  background: rgba(8, 2, 7, .72);
+  border: 1px solid rgba(112, 31, 82, .48);
+  border-radius: 12px;
+}
+.config-page .config-parameter-section__title {
+  margin: 0 0 12px;
+  padding: 0;
+}
+.config-page .config-parameter-section > .field-note {
+  margin: 0 0 12px;
+  padding: 0;
+}
+.config-page .config-parameter-section .parameter-group {
+  margin: 12px 0 0;
+}
+.config-page .parameter-group {
+  margin: 12px var(--content-gutter) 16px;
+  padding: 14px;
+  border: 1px solid rgba(112, 31, 82, .48);
+  border-radius: 10px;
+}
+.config-page .parameter-group > legend {
+  padding: 0 8px;
+}
+.config-page .parameter-group .form-grid {
+  padding: 8px 0 0;
+}
+.config-page .parameter-group > .field-note {
+  margin: 10px 0 0;
+  padding: 0;
+}
+.config-page .config-parameter-section .parameter-group {
+  margin-inline: 0;
+}
+.config-page .scenario-layout {
+  padding-bottom: 20px;
+}
+.config-page .scenario-editor {
+  padding: 16px;
+}
+.config-page .scenario-editor > .form-grid {
+  padding: 0 0 18px;
+}
+.config-page .scenario-editor .parameter-group {
+  margin: 12px 0 16px;
+}
+.config-page .password-settings-panel form {
+  margin-inline: var(--content-gutter);
+  padding-bottom: 18px;
+}
+.config-page > .form-actions,
+.config-page > .page-footnote {
+  margin-inline: var(--content-gutter);
+}
+@media (max-width: 700px) {
+  .config-page .config-parameter-section {
+    margin-inline: var(--content-gutter-mobile);
+    padding: 12px;
+  }
+  .config-page .parameter-group {
+    margin-inline: var(--content-gutter-mobile);
+    padding: 12px;
+  }
+  .config-page .config-parameter-section .parameter-group {
+    margin-inline: 0;
+  }
+  .config-page .scenario-layout {
+    padding-inline: var(--content-gutter-mobile);
+  }
+  .config-page .scenario-editor {
+    padding: 12px;
+  }
+  .config-page .password-settings-panel form,
+  .config-page > .form-actions,
+  .config-page > .page-footnote {
+    margin-inline: var(--content-gutter-mobile);
+  }
+}
+
+/* v4.3.39 — respiration régulière des groupes de paramètres. */
+.config-page .config-zone-summary {
+  margin: 14px var(--content-gutter) 18px;
+  padding: 11px 13px;
+  background: rgba(48, 6, 32, .16);
+  border: 1px solid rgba(112, 31, 82, .42);
+  border-radius: 9px;
+}
+.config-page .config-economy-population {
+  margin-block: 14px 18px;
+  padding: 14px 14px 16px;
+}
+.config-page .config-parameter-section {
+  margin-top: 16px;
+  margin-bottom: 20px;
+  padding: 15px 15px 17px;
+}
+.config-page .config-parameter-section__title {
+  padding: 0 2px;
+  margin-bottom: 13px;
+}
+.config-page .config-parameter-section > .field-note {
+  padding: 0 2px;
+  margin-bottom: 14px;
+}
+.config-page .parameter-group {
+  padding: 14px 13px 16px;
+}
+.config-page .parameter-group > legend {
+  padding-inline: 8px;
+}
+.config-page .parameter-group .form-grid {
+  padding: 10px 0 2px;
+  row-gap: 17px;
+  column-gap: 16px;
+}
+.config-page .parameter-group > .field-note {
+  margin: 12px 0 2px;
+  padding: 0 2px;
+}
+.config-page .checkbox-row {
+  min-height: 46px;
+  margin-top: 3px;
+  padding: 11px 13px;
+  gap: 12px;
+}
+.config-page .scenario-layout {
+  padding-top: 4px;
+  gap: 18px;
+}
+.config-page .scenario-list { gap: 10px; }
+.config-page .scenario-editor { padding: 18px; }
+.config-page .scenario-editor .parameter-group { padding: 14px 13px 16px; }
+.config-page .scenario-editor .form-actions { padding: 14px 0 2px; }
+.config-page .password-settings-panel form {
+  margin-inline: var(--content-gutter);
+  padding: 0 0 20px;
+}
+@media (max-width: 700px) {
+  .config-page .config-zone-summary,
+  .config-page .config-economy-population,
+  .config-page .config-parameter-section,
+  .config-page .password-settings-panel form {
+    margin-inline: var(--content-gutter-mobile);
+  }
+  .config-page .config-zone-summary { padding: 10px 11px; }
+  .config-page .config-economy-population,
+  .config-page .config-parameter-section { padding: 12px; }
+  .config-page .parameter-group { padding: 12px 10px 14px; }
+  .config-page .scenario-layout {
+    padding-inline: var(--content-gutter-mobile);
+    gap: 14px;
+  }
+  .config-page .scenario-editor { padding: 12px; }
+  .config-page .scenario-editor .parameter-group { padding: 12px 10px 14px; }
+}

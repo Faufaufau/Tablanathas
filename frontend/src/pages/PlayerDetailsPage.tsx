@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Save, UserRound, SlidersHorizontal, RotateCcw } from 'lucide-react'
 import { getPlayerDetails, savePlayerSettings, savePlayerCountryNote, type PersonalSettings, type PlayerDetailResponse, type UserScenario } from '../api/config'
-import { getPlayerHistory } from '../api/dashboard'
-import type { DashboardPlayer } from '../types/dashboard'
+import { getPlayerHistory, retryPlayerHistory } from '../api/dashboard'
+import type { PlayerDirectoryEntry } from '../types/dashboard'
 import type { PlayerHistoryPoint } from '../types/history'
-import PlayerHistoryCharts from '../components/PlayerHistoryCharts'
+import HappinessFlag from '../components/HappinessFlag'
 import { formatFixedNumber, formatNumber } from '../utils/numberFormat'
+
+const PlayerHistoryCharts = lazy(() => import('../components/PlayerHistoryCharts'))
 
 function value(input: unknown, suffix = ''): string {
   if (input === null || input === undefined || input === '') return '—'
@@ -31,13 +33,17 @@ const WONDER_CATEGORY_LABELS: Record<string, string> = {
 function wonderDisplayName(input: unknown): string {
   if (input === null || input === undefined || input === '') return '—'
   const code = String(input).trim().toLowerCase()
-  const match = code.match(/^([xcehgd])([+*])?$/)
+  const match = code.match(/^([xcehgd])([+*#])?$/)
   if (!match) return String(input)
 
   const [, categoryCode, suffix = ''] = match
   const category = WONDER_CATEGORY_LABELS[categoryCode]
-  const type = suffix === '*' ? 'Grande Merveille' : suffix === '+' ? 'Merveille' : 'Monument'
+  const type = suffix === '#' ? 'Ultime Merveille' : suffix === '*' ? 'Grande Merveille' : suffix === '+' ? 'Merveille' : 'Monument'
   return `${type} ${category}`
+}
+
+function isUltimateWonder(input: unknown, category: string): boolean {
+  return String(input ?? '').trim().toLowerCase() === `${category}#`
 }
 
 const MILITARY_STATUS_LABELS: Record<string, string> = {
@@ -323,6 +329,7 @@ function educationRatio(input: unknown): string {
 }
 
 type Assumptions = {
+  population_in_economy_pct: string
   agricultural_zones: string
   habitable_zones: string
   industrial_zones: string
@@ -330,6 +337,12 @@ type Assumptions = {
   tech_sup_cohesion_level: string
   tech_sup_productivity_level: string
   tech_sup_profit_level: string
+  industry_pillar_bonus_i_count: string
+  industry_pillar_bonus_ii_count: string
+  industry_pillar_bonus_iii_count: string
+  commerce_pillar_bonus_i_count: string
+  commerce_pillar_bonus_ii_count: string
+  pillar_bonuses_customized: boolean
   budget_200_enabled: boolean
   dense_residential_zones_enabled: boolean
   social_integration_pact_enabled: boolean
@@ -395,11 +408,36 @@ function allocateZonesFromPercentages(total: number, percentages: Record<ZonePer
   return allocation
 }
 
+function fitPillarBonusCounts(
+  capacity: number | null,
+  requested: Array<{ key: PillarBonusKey; cost: number; count: unknown }>,
+): Record<PillarBonusKey, number> {
+  const result = {} as Record<PillarBonusKey, number>
+  let remaining = capacity === null ? 0 : Math.max(0, Math.floor(capacity))
+  for (const bonus of [...requested].sort((a, b) => a.cost - b.cost)) {
+    const wanted = Number.isFinite(Number(bonus.count)) && Number(bonus.count) > 0 ? 1 : 0
+    const selected = wanted && remaining >= bonus.cost ? 1 : 0
+    result[bonus.key] = selected
+    remaining -= selected * bonus.cost
+  }
+  return result
+}
+
 function assumptionsFromDetail(detail: PlayerDetailResponse): Assumptions {
   const percentages = effectiveZonePercentages(detail.settings, detail.player_settings)
   const allocation = allocateZonesFromPercentages(availableZoneCount(detail), percentages)
   const saved = detail.player_settings
+  const pillarBonusesCustomized = Boolean(saved?.pillar_bonuses_customized ?? false)
+  const defaultIndustryPillars = fitPillarBonusCounts(
+    educationPillarCapacity(detail, 'secondary'),
+    industryPillarBonuses.map((bonus) => ({ key: bonus.key, cost: bonus.cost, count: detail.settings?.[`default_${bonus.key}` as keyof PersonalSettings] ?? 0 })),
+  )
+  const defaultCommercePillars = fitPillarBonusCounts(
+    educationPillarCapacity(detail, 'higher'),
+    commercePillarBonuses.map((bonus) => ({ key: bonus.key, cost: bonus.cost, count: detail.settings?.[`default_${bonus.key}` as keyof PersonalSettings] ?? 0 })),
+  )
   return {
+    population_in_economy_pct: String(saved?.population_in_economy_pct ?? detail.settings?.population_in_economy_pct ?? 80),
     agricultural_zones: String(allocation.agricultural_zones),
     habitable_zones: String(allocation.habitable_zones),
     industrial_zones: String(allocation.industrial_zones),
@@ -407,6 +445,12 @@ function assumptionsFromDetail(detail: PlayerDetailResponse): Assumptions {
     tech_sup_cohesion_level: String(saved?.tech_sup_cohesion_level ?? 0),
     tech_sup_productivity_level: String(saved?.tech_sup_productivity_level ?? 0),
     tech_sup_profit_level: String(saved?.tech_sup_profit_level ?? 0),
+    industry_pillar_bonus_i_count: String(pillarBonusesCustomized ? (Number(saved?.industry_pillar_bonus_i_count) > 0 ? 1 : 0) : defaultIndustryPillars.industry_pillar_bonus_i_count ?? 0),
+    industry_pillar_bonus_ii_count: String(pillarBonusesCustomized ? (Number(saved?.industry_pillar_bonus_ii_count) > 0 ? 1 : 0) : defaultIndustryPillars.industry_pillar_bonus_ii_count ?? 0),
+    industry_pillar_bonus_iii_count: String(pillarBonusesCustomized ? (Number(saved?.industry_pillar_bonus_iii_count) > 0 ? 1 : 0) : defaultIndustryPillars.industry_pillar_bonus_iii_count ?? 0),
+    commerce_pillar_bonus_i_count: String(pillarBonusesCustomized ? (Number(saved?.commerce_pillar_bonus_i_count) > 0 ? 1 : 0) : defaultCommercePillars.commerce_pillar_bonus_i_count ?? 0),
+    commerce_pillar_bonus_ii_count: String(pillarBonusesCustomized ? (Number(saved?.commerce_pillar_bonus_ii_count) > 0 ? 1 : 0) : defaultCommercePillars.commerce_pillar_bonus_ii_count ?? 0),
+    pillar_bonuses_customized: pillarBonusesCustomized,
     budget_200_enabled: Boolean(saved?.budget_200_enabled ?? detail.settings?.default_budget_200_enabled ?? false),
     dense_residential_zones_enabled: Boolean(saved?.dense_residential_zones_enabled ?? detail.settings?.default_dense_residential_zones_enabled ?? true),
     social_integration_pact_enabled: Boolean(saved?.social_integration_pact_enabled ?? detail.settings?.default_social_integration_pact_enabled ?? false),
@@ -416,20 +460,66 @@ function assumptionsFromDetail(detail: PlayerDetailResponse): Assumptions {
   }
 }
 
-function soldierEquivalentFromIndustrialMt(input: unknown): number | null {
+type PillarBonusKey =
+  | 'industry_pillar_bonus_i_count'
+  | 'industry_pillar_bonus_ii_count'
+  | 'industry_pillar_bonus_iii_count'
+  | 'commerce_pillar_bonus_i_count'
+  | 'commerce_pillar_bonus_ii_count'
+
+const industryPillarBonuses: Array<{ key: PillarBonusKey; label: string; cost: number; bonus: number }> = [
+  { key: 'industry_pillar_bonus_i_count', label: 'Industrie I', cost: 1, bonus: 30 },
+  { key: 'industry_pillar_bonus_ii_count', label: 'Industrie II', cost: 2, bonus: 60 },
+  { key: 'industry_pillar_bonus_iii_count', label: 'Industrie III', cost: 3, bonus: 90 },
+]
+const commercePillarBonuses: Array<{ key: PillarBonusKey; label: string; cost: number; bonus: number }> = [
+  { key: 'commerce_pillar_bonus_i_count', label: 'Commerce I', cost: 1, bonus: 45 },
+  { key: 'commerce_pillar_bonus_ii_count', label: 'Commerce II', cost: 2, bonus: 90 },
+]
+
+function educationPillarCapacity(detail: PlayerDetailResponse | null, level: 'primary' | 'secondary' | 'higher'): number | null {
+  if (!detail) return null
+  const slots = level === 'primary' ? 3 : level === 'secondary' ? 7 : 9
+  const ratioField = `education_${level}_ratio`
+  const percentageField = `education_${level}_pct`
+  const ratioSource = detail.snapshot?.[ratioField] ?? detail.player[ratioField]
+  const ratio = ratioSource === null || ratioSource === undefined || ratioSource === ''
+    ? Number.NaN
+    : Number(ratioSource)
+  const percentageSource = detail.snapshot?.[percentageField] ?? detail.player[percentageField]
+  const percentage = percentageSource === null || percentageSource === undefined || percentageSource === ''
+    ? Number.NaN
+    : Number(percentageSource)
+  const normalized = Number.isFinite(ratio) ? ratio : Number.isFinite(percentage) ? percentage / 100 : Number.NaN
+  if (!Number.isFinite(normalized) || normalized < 0) return null
+  // Les piliers sont des unités entières : 33 % de 3 piliers représente 1 pilier.
+  return Math.round(Math.min(1, normalized) * slots)
+}
+
+function validPillarCount(value: string): boolean {
+  return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) <= 1
+}
+
+function weightedPillarUse(assumptions: Assumptions, bonuses: Array<{ key: PillarBonusKey; cost: number }>): number {
+  return bonuses.reduce((sum, bonus) => sum + (Number(assumptions[bonus.key]) || 0) * bonus.cost, 0)
+}
+
+function soldierEquivalentFromIndustrialMt(input: unknown, materialDivisor: unknown = 132.5): number | null {
   if (input === null || input === undefined || input === '') return null
   const mt = Number(input)
   if (!Number.isFinite(mt) || mt < 0) return null
   // Inversion du coût cumulé d'engagement avec Y = 0, comme dans la feuille Tech sup.
-  return Math.max(0, Math.floor(1_000_000 * Math.pow(mt / 132.5, 1 / 1.3)))
+  const divisor = Number(materialDivisor)
+  const effectiveDivisor = Number.isFinite(divisor) && divisor > 0 ? divisor : 132.5
+  return Math.max(0, Math.floor(1_000_000 * Math.pow(mt / effectiveDivisor, 1 / 1.3)))
 }
 
-function industrialCapacityDisplay(mtInput: unknown, soldiersInput?: unknown): ReactNode {
+function industrialCapacityDisplay(mtInput: unknown, soldiersInput?: unknown, materialDivisor?: unknown): ReactNode {
   if (mtInput === null || mtInput === undefined || mtInput === '') return '—'
   const mt = Number(mtInput)
   if (!Number.isFinite(mt)) return String(mtInput)
   const soldiers = soldiersInput === null || soldiersInput === undefined || soldiersInput === ''
-    ? soldierEquivalentFromIndustrialMt(mt)
+    ? soldierEquivalentFromIndustrialMt(mt, materialDivisor)
     : Number(soldiersInput)
   const soldierLabel = soldiers === null || soldiers === undefined || !Number.isFinite(soldiers)
     ? '—'
@@ -480,7 +570,7 @@ function DetailsLoadingSkeleton() {
 }
 
 export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectPlayer, preferredTurn, onSelectTurn, scenarios, selectedScenarioId, onSelectScenario }: {
-  players: DashboardPlayer[]
+  players: PlayerDirectoryEntry[]
   selectedPlayerId: string
   onSelectPlayer: (playerId: string) => void
   preferredTurn: string
@@ -493,8 +583,11 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
   const [selectedTurn, setSelectedTurn] = useState('')
   const [detail, setDetail] = useState<PlayerDetailResponse | null>(null)
   const scenarioId = selectedScenarioId
-  const [assumptions, setAssumptions] = useState<Assumptions>({ agricultural_zones: '0', habitable_zones: '0', industrial_zones: '0', commercial_zones: '0', tech_sup_cohesion_level: '0', tech_sup_productivity_level: '0', tech_sup_profit_level: '0', budget_200_enabled: false, dense_residential_zones_enabled: true, social_integration_pact_enabled: false, reduced_holidays_enabled: false, forest_exploitation_enabled: false, industrial_zone_housing_enabled: false })
+  const [assumptions, setAssumptions] = useState<Assumptions>({ population_in_economy_pct: '80', agricultural_zones: '0', habitable_zones: '0', industrial_zones: '0', commercial_zones: '0', tech_sup_cohesion_level: '0', tech_sup_productivity_level: '0', tech_sup_profit_level: '0', industry_pillar_bonus_i_count: '0', industry_pillar_bonus_ii_count: '0', industry_pillar_bonus_iii_count: '0', commerce_pillar_bonus_i_count: '0', commerce_pillar_bonus_ii_count: '0', pillar_bonuses_customized: false, budget_200_enabled: false, dense_residential_zones_enabled: true, social_integration_pact_enabled: false, reduced_holidays_enabled: false, forest_exploitation_enabled: false, industrial_zone_housing_enabled: false })
   const [loadingHistory, setLoadingHistory] = useState(false)
+  const [historyRequestedKey, setHistoryRequestedKey] = useState('')
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const historyTriggerRef = useRef<HTMLDivElement | null>(null)
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [historyLoadedKey, setHistoryLoadedKey] = useState('')
   const [detailLoadedKey, setDetailLoadedKey] = useState('')
@@ -505,69 +598,75 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
   const [noteSaving, setNoteSaving] = useState(false)
 
   const historyRequestKey = selectedPlayerId ? `${selectedPlayerId}:${scenarioId || 'default'}` : ''
-  const detailRequestKey = selectedPlayerId ? `${selectedPlayerId}:${selectedTurn || 'latest'}:${scenarioId || 'default'}` : ''
+  const detailTurnForRequest = selectedTurn || preferredTurn
+  const detailRequestKey = selectedPlayerId ? `${selectedPlayerId}:${detailTurnForRequest || 'latest'}:${scenarioId || 'default'}` : ''
   const historyReady = Boolean(selectedPlayerId) && historyLoadedKey === historyRequestKey
   const detailSettled = Boolean(selectedPlayerId) && detailLoadedKey === detailRequestKey
-  const detailsLoading = Boolean(selectedPlayerId) && (
-    loadingHistory || !historyReady || loadingDetail || !detailSettled
-  )
+  // La fiche individuelle ne dépend plus du calcul de l'historique complet.
+  // Celui-ci est demandé séparément lorsque le visiteur approche des graphiques.
+  const detailsLoading = Boolean(selectedPlayerId) && (loadingDetail || !detailSettled)
   const detailsReady = detailSettled && !loadingDetail && Boolean(detail)
 
   useEffect(() => {
-    if (!selectedPlayerId) {
-      setHistory([])
-      setSelectedTurn('')
-      setDetail(null)
-      setLoadingHistory(false)
-      setLoadingDetail(false)
-      setHistoryLoadedKey('')
-      setDetailLoadedKey('')
-      return
-    }
-    const controller = new AbortController()
-    const requestKey = `${selectedPlayerId}:${scenarioId || 'default'}`
-    setLoadingHistory(true)
-    setHistoryLoadedKey('')
-    setDetailLoadedKey('')
     setHistory([])
-    setDetail(null)
-    setError(null)
-    setSuccess(null)
+    setHistoryLoadedKey('')
+    setHistoryRequestedKey('')
+    setHistoryError(null)
+    setLoadingHistory(false)
+  }, [historyRequestKey])
+
+  useEffect(() => {
+    if (!selectedPlayerId || historyRequestedKey !== historyRequestKey || historyLoadedKey === historyRequestKey) return
+    const controller = new AbortController()
+    const requestKey = historyRequestKey
+    setLoadingHistory(true)
+    setHistoryError(null)
     getPlayerHistory(selectedPlayerId, controller.signal, scenarioId || undefined).then((data) => {
       if (controller.signal.aborted) return
       const sorted = [...data].sort((a, b) => Number(b.game_turn) - Number(a.game_turn))
       setHistory(sorted)
-      setSelectedTurn((current) => sorted.some((point) => String(point.game_turn) === current) ? current : String(sorted[0]?.game_turn ?? ''))
-    }).catch((err: unknown) => {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Impossible de charger l’historique du joueur.')
-    }).finally(() => {
-      if (!controller.signal.aborted) {
-        setHistoryLoadedKey(requestKey)
-        setLoadingHistory(false)
+      const preferred = preferredTurn ? Number(preferredTurn) : Number.NaN
+      const chosenPoint = (Number.isFinite(preferred)
+        ? sorted.find((point) => Number(point.game_turn) === preferred)
+          ?? sorted.find((point) => Number(point.game_turn) <= preferred)
+        : undefined) ?? sorted[0]
+      if (chosenPoint) {
+        const chosenTurn = String(chosenPoint.game_turn)
+        setSelectedTurn((current) => sorted.some((point) => String(point.game_turn) === current) ? current : chosenTurn)
+        if (preferredTurn && chosenTurn !== preferredTurn) onSelectTurn(chosenTurn)
       }
+      setHistoryLoadedKey(requestKey)
+    }).catch((err: unknown) => {
+      if (controller.signal.aborted) return
+      setHistoryError(err instanceof Error ? err.message : 'Impossible de charger l’historique du joueur.')
+      // Ne pas relancer automatiquement en boucle si l'observateur reste visible.
+      setHistoryLoadedKey(requestKey)
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadingHistory(false)
     })
     return () => controller.abort()
-  }, [selectedPlayerId, scenarioId])
+  }, [historyRequestedKey, historyRequestKey, historyLoadedKey, selectedPlayerId, scenarioId, preferredTurn, onSelectTurn])
 
   useEffect(() => {
-    if (!selectedPlayerId) return
-    if (historyLoadedKey !== historyRequestKey) {
+    if (!selectedPlayerId) {
+      setDetail(null)
       setLoadingDetail(false)
       setDetailLoadedKey('')
       return
     }
+    if (detailLoadedKey === detailRequestKey && detail) return
     const controller = new AbortController()
-    const requestKey = `${selectedPlayerId}:${selectedTurn || 'latest'}:${scenarioId || 'default'}`
+    const requestKey = detailRequestKey
     setLoadingDetail(true)
     setDetailLoadedKey('')
     setDetail(null)
     setError(null)
     setSuccess(null)
-    const requestedTurn = selectedTurn ? Number(selectedTurn) : undefined
+    const requestedTurn = detailTurnForRequest ? Number(detailTurnForRequest) : undefined
     getPlayerDetails(selectedPlayerId, requestedTurn, scenarioId || undefined, controller.signal).then((result) => {
       if (controller.signal.aborted) return
-      if (requestedTurn !== undefined && Number(result.game_turn) !== requestedTurn) {
-        throw new Error(`La fiche reçue correspond au tour ${formatNumber(result.game_turn)}, pas au tour ${formatNumber(requestedTurn)} demandé.`)
+      if (requestedTurn !== undefined && Number(result.game_turn) > requestedTurn) {
+        throw new Error(`La fiche reçue correspond au tour ${formatNumber(result.game_turn)}, postérieur au tour ${formatNumber(requestedTurn)} demandé.`)
       }
       setDetail(result)
       setAssumptions(assumptionsFromDetail(result))
@@ -581,23 +680,17 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
       }
     })
     return () => controller.abort()
-  }, [selectedPlayerId, selectedTurn, scenarioId, historyLoadedKey, historyRequestKey])
+  }, [selectedPlayerId, detailRequestKey, detailTurnForRequest, scenarioId])
 
   useEffect(() => {
-    if (!history.length || !preferredTurn) return
-    const matchingTurn = history.some((point) => String(point.game_turn) === preferredTurn)
-    if (matchingTurn) {
-      if (selectedTurn !== preferredTurn) setSelectedTurn(preferredTurn)
-      return
-    }
-    const sortedDescending = [...history].sort((a, b) => Number(b.game_turn) - Number(a.game_turn))
-    const fallback = sortedDescending.find((point) => Number(point.game_turn) <= Number(preferredTurn)) ?? sortedDescending[0]
-    if (fallback) {
-      const fallbackTurn = String(fallback.game_turn)
-      if (selectedTurn !== fallbackTurn) setSelectedTurn(fallbackTurn)
-      if (preferredTurn !== fallbackTurn) onSelectTurn(fallbackTurn)
-    }
-  }, [preferredTurn, history, selectedTurn, onSelectTurn])
+    if (!selectedPlayerId || !detailsReady || historyReady || loadingHistory || !historyTriggerRef.current) return
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setHistoryRequestedKey(historyRequestKey)
+    }, { rootMargin: '520px 0px' })
+    observer.observe(historyTriggerRef.current)
+    return () => observer.disconnect()
+  }, [selectedPlayerId, detailsReady, historyRequestKey, historyReady, loadingHistory])
 
   const selectedPlayer = players.find((player) => String(player.player_id) === selectedPlayerId)
   const selectedPlayerName = selectedPlayer?.player_name ?? String(detail?.snapshot?.country_name ?? `Joueur ${selectedPlayerId}`)
@@ -608,7 +701,7 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
     ),
     [players],
   )
-  const orderedHistory = useMemo(() => [...history].sort((a, b) => Number(a.game_turn) - Number(b.game_turn)), [history])
+  const orderedHistory = useMemo(() => historyReady ? [...history].sort((a, b) => Number(a.game_turn) - Number(b.game_turn)) : [], [history, historyReady])
   const snapshot = detail?.snapshot
   const player = detail?.player
   const availableZones = detail ? availableZoneCount(detail) : 0
@@ -628,6 +721,22 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
   const estimatedTechSupRaw = detail?.score_model?.tech_sup_level == null ? Number.NaN : Number(detail.score_model.tech_sup_level)
   const estimatedTechSupTotal = Number.isFinite(estimatedTechSupRaw) ? Math.max(0, Math.floor(estimatedTechSupRaw)) : Number.NaN
   const techSupLevelsValid = techSupLevelsValidFormat && Number.isFinite(estimatedTechSupTotal) && assignedTechSupTotal <= estimatedTechSupTotal
+  const primaryPillarsAvailable = educationPillarCapacity(detail, 'primary')
+  const secondaryPillarsAvailable = educationPillarCapacity(detail, 'secondary')
+  const higherPillarsAvailable = educationPillarCapacity(detail, 'higher')
+  const pillarCountKeys = [...industryPillarBonuses, ...commercePillarBonuses].map((bonus) => bonus.key)
+  const pillarCountsValidFormat = pillarCountKeys.every((key) => validPillarCount(assumptions[key]))
+  const industryPillarsOccupied = weightedPillarUse(assumptions, industryPillarBonuses)
+  const commercePillarsOccupied = weightedPillarUse(assumptions, commercePillarBonuses)
+  const secondaryPillarsValid = secondaryPillarsAvailable === null
+    ? industryPillarsOccupied === 0
+    : industryPillarsOccupied <= secondaryPillarsAvailable + 1e-6
+  const higherPillarsValid = higherPillarsAvailable === null
+    ? commercePillarsOccupied === 0
+    : commercePillarsOccupied <= higherPillarsAvailable + 1e-6
+  const pillarsValid = pillarCountsValidFormat && secondaryPillarsValid && higherPillarsValid
+  const industryEducationMultiplier = 10 + industryPillarBonuses.reduce((sum, bonus) => sum + (Number(assumptions[bonus.key]) || 0) * bonus.bonus, 0)
+  const commerceEducationMultiplier = 10 + commercePillarBonuses.reduce((sum, bonus) => sum + (Number(assumptions[bonus.key]) || 0) * bonus.bonus, 0)
   const selectedHistoryPoint = history.find((point) => Number(point.game_turn) === Number(selectedTurn || detail?.game_turn))
   const dynamicPopulationFloor = (() => {
     const gmhMultiplier = Number(selectedHistoryPoint?.gmh_multiplier)
@@ -638,14 +747,22 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
       + (assumptions.dense_residential_zones_enabled ? 0.2 : 0)
       + (assumptions.social_integration_pact_enabled ? 0.2 : 0)
     const beforeCohesion = 5_000_000 + gmhMultiplier * residentialZones * 18_000_000 * residentialLawMultiplier
-    return Math.round(beforeCohesion * (1 + cohesionLevel / 100))
+    const ultimateHumanist = selectedHistoryPoint?.ultimate_humanist_wonder_enabled
+      ?? isUltimateWonder(snapshot?.wonder_type ?? player?.wonder_type, 'h')
+    const ultimateHumanistMultiplier = ultimateHumanist ? 1.4 : 1
+    return Math.round(beforeCohesion * (1 + cohesionLevel / 100) * ultimateHumanistMultiplier)
   })()
   const populationFloorDisplay = dynamicPopulationFloor === null ? '—' : formatNumber(dynamicPopulationFloor, { maximumFractionDigits: 0 })
   const hasLocalZoneAllocation = zoneCountKeys.every((key) => {
     const percentageKey = `${key}_pct` as ZonePercentageKey
     return detail?.player_settings?.[percentageKey] !== null && detail?.player_settings?.[percentageKey] !== undefined
   })
-  const settingsValid = zoneCountsValid && techSupLevelsValid
+  const populationInEconomyPct = Number(String(assumptions.population_in_economy_pct).replace(',', '.'))
+  const populationInEconomyValid = assumptions.population_in_economy_pct.trim() !== ''
+    && Number.isFinite(populationInEconomyPct) && populationInEconomyPct >= 0 && populationInEconomyPct <= 100
+  const hasLocalPopulationInEconomy = detail?.player_settings?.population_in_economy_pct !== null
+    && detail?.player_settings?.population_in_economy_pct !== undefined
+  const settingsValid = zoneCountsValid && populationInEconomyValid && techSupLevelsValid && pillarsValid
 
   function maxZoneCountFor(key: ZoneCountKey): number {
     const otherTotal = zoneCountKeys
@@ -674,6 +791,52 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
       .filter((item) => item !== key)
       .reduce((sum, item) => sum + (Number(assumptions[item]) || 0), 0)
     return Math.max(0, estimatedTechSupTotal - others)
+  }
+
+  function maxPillarBonusCountFor(key: PillarBonusKey): number {
+    const industryBonus = industryPillarBonuses.find((bonus) => bonus.key === key)
+    const commerceBonus = commercePillarBonuses.find((bonus) => bonus.key === key)
+    const target = industryBonus ?? commerceBonus
+    if (!target) return 0
+    const bonuses = industryBonus ? industryPillarBonuses : commercePillarBonuses
+    const capacity = industryBonus ? secondaryPillarsAvailable : higherPillarsAvailable
+    if (capacity === null) return 0
+    const occupiedByOthers = bonuses
+      .filter((bonus) => bonus.key !== key)
+      .reduce((sum, bonus) => sum + (Number(assumptions[bonus.key]) || 0) * bonus.cost, 0)
+    return occupiedByOthers + target.cost <= capacity + 1e-6 ? 1 : 0
+  }
+
+  function updatePillarBonusCount(key: PillarBonusKey, rawValue: string) {
+    if (rawValue === '') {
+      setAssumptions((current) => ({ ...current, [key]: '' }))
+      return
+    }
+    const parsed = Number(rawValue)
+    if (!Number.isFinite(parsed)) return
+    const currentSelection = Number(assumptions[key]) > 0 ? 1 : 0
+    const requestedSelection = Number.isFinite(parsed) && parsed > 0 ? 1 : 0
+    // La désélection reste possible même si le taux d'éducation est indisponible
+    // ou si le pays a perdu des piliers depuis la dernière personnalisation.
+    const next = requestedSelection === 0 || currentSelection === 1
+      ? requestedSelection
+      : maxPillarBonusCountFor(key)
+    setAssumptions((current) => ({ ...current, [key]: String(next), pillar_bonuses_customized: true }))
+  }
+
+  function togglePillarBonus(key: PillarBonusKey, checked: boolean) {
+    updatePillarBonusCount(key, checked ? '1' : '0')
+  }
+
+  function renderPillarBonusCheckboxes(bonus: { key: PillarBonusKey; label: string; cost: number; bonus: number }, capacity: number | null) {
+    const checked = Number(assumptions[bonus.key]) > 0
+    const canToggle = checked || (capacity !== null && maxPillarBonusCountFor(bonus.key) > 0)
+    return <div className="checkbox-row">
+      <label className="form-field--checkbox">
+        <input type="checkbox" aria-label={bonus.label} checked={checked} disabled={!canToggle} onChange={(event) => togglePillarBonus(bonus.key, event.target.checked)} />
+        <span>{checked ? 'Sélectionné' : 'Sélectionner'}</span>
+      </label>
+    </div>
   }
 
   function updateTechSupLevel(key: 'tech_sup_cohesion_level' | 'tech_sup_productivity_level' | 'tech_sup_profit_level', rawValue: string) {
@@ -711,14 +874,14 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
     { label: 'Commodités maximales', value: selectedHistoryPoint?.commerce_commodities_max == null ? '—' : `${exact(selectedHistoryPoint.commerce_commodities_max)} G` },
     { label: 'Zones agricoles', value: exact(Number(assumptions.agricultural_zones)) },
     { label: 'Zones industrielles', value: exact(Number(assumptions.industrial_zones)) },
-    { label: 'Capacité de stockage militaire', value: industrialCapacityDisplay(selectedHistoryPoint?.industrial_reserve_capacity_mt, selectedHistoryPoint?.industrial_reserve_max_soldiers) },
+    { label: 'Capacité de stockage militaire', value: industrialCapacityDisplay(selectedHistoryPoint?.industrial_reserve_capacity_mt, selectedHistoryPoint?.industrial_reserve_max_soldiers, selectedHistoryPoint?.soldier_material_divisor ?? (isUltimateWonder(selectedHistoryPoint?.wonder_type ?? snapshot?.wonder_type ?? player?.wonder_type, 'g') ? 66.25 : 132.5)) },
     { label: 'Zones commerciales', value: exact(Number(assumptions.commercial_zones)) },
     { label: 'PRech', value: exact(snapshot?.research_points ?? player?.research_points) },
     { label: 'Niveau agricole', value: exact(snapshot?.agriculture_tech ?? player?.agriculture_tech) },
     { label: 'Niveau industriel', value: exact(snapshot?.industry_tech ?? player?.industry_tech) },
     { label: 'Niveau commercial', value: exact(snapshot?.commerce_tech ?? player?.commerce_tech) },
     { label: 'Niveau technologique supérieur estimé', value: exact(detail?.score_model?.tech_sup_level) },
-    { label: 'Production industrielle', value: industrialCapacityDisplay(selectedHistoryPoint?.industry_material_productivity, selectedHistoryPoint?.industry_material_soldier_equivalent) },
+    { label: 'Production industrielle', value: industrialCapacityDisplay(selectedHistoryPoint?.industry_material_productivity, selectedHistoryPoint?.industry_material_soldier_equivalent, selectedHistoryPoint?.soldier_material_divisor ?? (isUltimateWonder(selectedHistoryPoint?.wonder_type ?? snapshot?.wonder_type ?? player?.wonder_type, 'g') ? 66.25 : 132.5)) },
     { label: 'Production de commodités', value: selectedHistoryPoint?.commerce_commodities_productivity == null ? '—' : `${formatFixedNumber(selectedHistoryPoint.commerce_commodities_productivity, 1)} G` },
   ]
 
@@ -739,10 +902,15 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
     if (!detail) return
     const [result, refreshedHistory] = await Promise.all([
       getPlayerDetails(selectedPlayerId, Number(detail.game_turn), scenarioId),
-      getPlayerHistory(selectedPlayerId, undefined, scenarioId || undefined),
+      historyReady
+        ? getPlayerHistory(selectedPlayerId, undefined, scenarioId || undefined)
+        : Promise.resolve(null),
     ])
     setDetail(result)
-    setHistory(refreshedHistory.sort((a, b) => Number(b.game_turn) - Number(a.game_turn)))
+    if (refreshedHistory) {
+      setHistory(refreshedHistory.sort((a, b) => Number(b.game_turn) - Number(a.game_turn)))
+      setHistoryLoadedKey(historyRequestKey)
+    }
     setAssumptions(assumptionsFromDetail(result))
     setCountryNote(result.country_note ?? '')
     setSuccess(successMessage)
@@ -751,6 +919,10 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
   async function savePlayerAssumptions() {
     if (!detail) return
     if (!scenarioId) { setError('Aucun scénario disponible. Ouvre Config et vérifie les scénarios.'); return }
+    if (!populationInEconomyValid) {
+      setError('La part de population active doit être comprise entre 0 et 100 %.')
+      return
+    }
     if (!zoneCountsValid) {
       setError('Les nombres de zones doivent être des entiers positifs et leur somme ne doit pas dépasser le total disponible.')
       return
@@ -761,11 +933,16 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
         : 'Le niveau technologique supérieur estimé est indisponible pour ce tour ; impossible de valider l’attribution.')
       return
     }
+    if (!pillarsValid) {
+      setError('Les bonus sélectionnés dépassent les piliers disponibles pour ce tour, ou un taux d’éducation nécessaire est indisponible.')
+      return
+    }
     setSaving(true); setError(null); setSuccess(null)
     try {
       await savePlayerSettings(selectedPlayerId, {
         scenario_id: scenarioId,
         base_game_turn: Number(detail.game_turn),
+        population_in_economy_pct: populationInEconomyPct,
         agricultural_zones: Number(assumptions.agricultural_zones),
         habitable_zones: Number(assumptions.habitable_zones),
         industrial_zones: Number(assumptions.industrial_zones),
@@ -779,6 +956,12 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
         tech_sup_cohesion_level: Number(assumptions.tech_sup_cohesion_level),
         tech_sup_productivity_level: Number(assumptions.tech_sup_productivity_level),
         tech_sup_profit_level: Number(assumptions.tech_sup_profit_level),
+        industry_pillar_bonus_i_count: Number(assumptions.industry_pillar_bonus_i_count),
+        industry_pillar_bonus_ii_count: Number(assumptions.industry_pillar_bonus_ii_count),
+        industry_pillar_bonus_iii_count: Number(assumptions.industry_pillar_bonus_iii_count),
+        commerce_pillar_bonus_i_count: Number(assumptions.commerce_pillar_bonus_i_count),
+        commerce_pillar_bonus_ii_count: Number(assumptions.commerce_pillar_bonus_ii_count),
+        pillar_bonuses_customized: assumptions.pillar_bonuses_customized,
       })
       setSuccess('Configuration permanente enregistrée. Actualisation des projections…')
       try {
@@ -814,11 +997,11 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
   return <div className="page-content">
     <section className="panel page-panel">
       <div className="panel-header page-panel-header"><div><p className="eyebrow">FICHE INDIVIDUELLE</p><h2>Détails du joueur</h2><p>Valeurs brutes, historiques et paramètres personnels persistants appliqués à tous les tours.</p></div><UserRound size={24} /></div>
-      <div className="detail-toolbar detail-toolbar--four"><label className="form-field"><span>Pays</span><select value={selectedPlayerId} onChange={(e) => onSelectPlayer(e.target.value)}>{selectedPlayerId && !players.some((player) => String(player.player_id) === selectedPlayerId) && <option value={selectedPlayerId}>{selectedPlayerName}</option>}{alphabetizedPlayers.map((player) => <option key={String(player.player_id)} value={String(player.player_id)}>{player.player_name}</option>)}</select></label><label className="form-field"><span>Tour à consulter</span><select value={selectedTurn} onChange={(e) => { setSelectedTurn(e.target.value); onSelectTurn(e.target.value) }} disabled={history.length === 0}>{orderedHistory.slice().reverse().map((point) => <option key={point.game_turn} value={String(point.game_turn)}>Tour {formatNumber(point.game_turn)}</option>)}</select></label><label className="form-field"><span>Groupe de scénarios</span><select value={scenarioId} onChange={(e) => onSelectScenario(e.target.value)}>{scenarios.map((scenario) => <option key={String(scenario.scenario_id)} value={String(scenario.scenario_id)}>{scenario.scenario_name}{scenario.is_default ? ' · défaut' : ''}</option>)}</select></label><div className="detail-toolbar__meta"><span>Tour global courant</span><strong>{selectedPlayer?.current_game_turn == null ? '—' : formatNumber(selectedPlayer.current_game_turn)}</strong></div></div>
+      <div className="detail-toolbar detail-toolbar--four"><label className="form-field"><span>Pays</span><select value={selectedPlayerId} onChange={(e) => onSelectPlayer(e.target.value)}>{selectedPlayerId && !players.some((player) => String(player.player_id) === selectedPlayerId) && <option value={selectedPlayerId}>{selectedPlayerName}</option>}{alphabetizedPlayers.map((player) => <option key={String(player.player_id)} value={String(player.player_id)}>{player.player_name}</option>)}</select></label><label className="form-field"><span>Tour à consulter</span><select value={selectedTurn} onChange={(e) => { setSelectedTurn(e.target.value); onSelectTurn(e.target.value) }} disabled={!historyReady || history.length === 0}>{orderedHistory.slice().reverse().map((point) => <option key={point.game_turn} value={String(point.game_turn)}>Tour {formatNumber(point.game_turn)}</option>)}</select></label><label className="form-field"><span>Groupe de scénarios</span><select value={scenarioId} onChange={(e) => onSelectScenario(e.target.value)}>{scenarios.map((scenario) => <option key={String(scenario.scenario_id)} value={String(scenario.scenario_id)}>{scenario.scenario_name}{scenario.is_default ? ' · défaut' : ''}</option>)}</select></label><div className="detail-toolbar__meta"><span>Tour global courant</span><strong>{selectedPlayer?.current_game_turn == null ? '—' : formatNumber(selectedPlayer.current_game_turn)}</strong></div></div>
       {detailsLoading && <DetailsLoadingSkeleton />}
       {error && <p className="notice notice--error" role="alert">{error}</p>}
       {detailsReady && detail && <>
-        <div className="detail-heading-row"><div><h3>{String(detail.snapshot?.country_name ?? selectedPlayer?.player_name ?? 'Joueur')}</h3><p>{detail.snapshot?.ruler_name ? `Dirigeant : ${detail.snapshot.ruler_name} · ` : ''}Tour {formatNumber(detail.game_turn)} · rang {exact(detail.snapshot?.rank)}</p></div><span className="anathas-status anathas-status--completed">Capture historisée</span></div>
+        <div className="detail-heading-row"><div><h3 className="detail-heading-row__name">{String(detail.snapshot?.country_name ?? selectedPlayer?.player_name ?? 'Joueur')} <HappinessFlag happiness={detail.snapshot?.happiness ?? selectedPlayer?.player_happiness} enabled={detail.settings?.happiness_trigger_enabled ?? true} threshold={detail.settings?.happiness_trigger_threshold ?? 80} /></h3><p>{detail.snapshot?.ruler_name ? `Dirigeant : ${detail.snapshot.ruler_name} · ` : ''}Tour {formatNumber(detail.game_turn)} · rang {exact(detail.snapshot?.rank)}</p></div><span className="anathas-status anathas-status--completed">Capture historisée</span></div>
         <section className="country-note-panel" aria-labelledby="country-note-title">
           <div className="country-note-panel__heading"><div><h3 id="country-note-title">Notes personnelles</h3><p>Note privée liée à ce pays et à ton compte (1 000 caractères maximum).</p></div><span>{countryNote.length}/1000</span></div>
           <textarea value={countryNote} maxLength={1000} rows={3} placeholder="Ajouter une note sur ce pays…" onChange={(event) => setCountryNote(event.target.value)} />
@@ -857,12 +1040,39 @@ export default function PlayerDetailsPage({ players, selectedPlayerId, onSelectP
             <SlidersHorizontal size={22} />
           </div>
 
-          <section className="assumption-section" aria-labelledby="assumptions-techsup-title">
-            <h4 className="assumption-section__title" id="assumptions-techsup-title">Technologies supérieures</h4>
-            <p className="field-note assumption-section__note">
+          <section className="settings-section assumption-section" aria-labelledby="assumptions-population-title">
+            <h3 className="settings-section__title assumption-section__title" id="assumptions-population-title">Population active</h3>
+            <fieldset className="parameter-group">
+              <legend>Part de population active investie dans l’économie</legend>
+              <div className="form-grid form-grid--two">
+                <label className="form-field">
+                  <span>Population active — % de la population totale</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.1"
+                    value={assumptions.population_in_economy_pct}
+                    onChange={(event) => setAssumptions((current) => ({ ...current, population_in_economy_pct: event.target.value }))}
+                  />
+                  <small>
+                    {hasLocalPopulationInEconomy ? 'Valeur personnalisée pour ce pays et ce scénario.' : 'Hérite de la valeur globale définie dans Config.'}
+                    {' '}Cette part détermine la population utilisée dans les calculs économiques et s’applique à tous les tours de ce pays pour ce scénario.
+                  </small>
+                </label>
+              </div>
+              {!populationInEconomyValid && <p className="field-note field-note--error">La valeur doit être comprise entre 0 et 100 %.</p>}
+            </fieldset>
+          </section>
+
+          <section className="settings-section assumption-section" aria-labelledby="assumptions-techsup-title">
+            <h3 className="settings-section__title assumption-section__title" id="assumptions-techsup-title">Technologies supérieures</h3>
+            <p className="field-note settings-section__note assumption-section__note">
 Attribue manuellement les niveaux entre les trois technologies. La somme ne peut pas dépasser le niveau total estimé par Tablanathas : {detail.score_model?.tech_sup_level == null ? 'indisponible' : formatNumber(estimatedTechSupTotal)}.
             </p>
-            <div className="form-grid form-grid--three">
+            <fieldset className="parameter-group">
+              <legend>Niveaux attribués</legend>
+              <div className="form-grid form-grid--three">
               <label className="form-field">
                 <span>Cohésion</span>
                 <input type="number" min="0" max={maxTechSupLevelFor('tech_sup_cohesion_level')} step="1" value={assumptions.tech_sup_cohesion_level} disabled={!Number.isFinite(estimatedTechSupTotal)} onChange={(e) => updateTechSupLevel('tech_sup_cohesion_level', e.target.value)} />
@@ -878,19 +1088,22 @@ Attribue manuellement les niveaux entre les trois technologies. La somme ne peut
                 <input type="number" min="0" max={maxTechSupLevelFor('tech_sup_profit_level')} step="1" value={assumptions.tech_sup_profit_level} disabled={!Number.isFinite(estimatedTechSupTotal)} onChange={(e) => updateTechSupLevel('tech_sup_profit_level', e.target.value)} />
                 <small>Agit sur les revenus nets commerciaux.</small>
               </label>
-            </div>
-            {!Number.isFinite(estimatedTechSupTotal) && <p className="field-note field-note--error">Le niveau estimé est indisponible pour ce tour : l’attribution est désactivée.</p>}
-            {techSupLevelsValidFormat && Number.isFinite(estimatedTechSupTotal) && assignedTechSupTotal > estimatedTechSupTotal && <p className="field-note field-note--error">Les niveaux enregistrés dépassent l’estimation de ce tour. Réduis leur total avant d’enregistrer.</p>}
+              </div>
+              {!Number.isFinite(estimatedTechSupTotal) && <p className="field-note field-note--error">Le niveau estimé est indisponible pour ce tour : l’attribution est désactivée.</p>}
+              {techSupLevelsValidFormat && Number.isFinite(estimatedTechSupTotal) && assignedTechSupTotal > estimatedTechSupTotal && <p className="field-note field-note--error">Les niveaux enregistrés dépassent l’estimation de ce tour. Réduis leur total avant d’enregistrer.</p>}
+            </fieldset>
           </section>
 
-          <section className="assumption-section" aria-labelledby="assumptions-zones-title">
-            <h4 className="assumption-section__title" id="assumptions-zones-title">Répartition des zones</h4>
-            <p className={`field-note assumption-section__note ${zoneCountsValid ? '' : 'field-note--error'}`} role="status">
-              {hasLocalZoneAllocation ? 'Répartition locale enregistrée.' : 'Répartition issue des paramètres globaux.'}
-              {' '}Pour le tour {formatNumber(detail.game_turn)} : {formatNumber(assumedZoneCount)} / {formatNumber(availableZones)} zones affectées ; {formatNumber(Math.max(0, availableZones - assumedZoneCount))} non affectée(s).
-              {!zoneCountsValid && ' La somme des zones ne doit pas dépasser le total disponible.'}
-            </p>
-            <div className="form-grid form-grid--three">
+          <section className="settings-section assumption-section" aria-labelledby="assumptions-zones-title">
+            <h3 className="settings-section__title assumption-section__title" id="assumptions-zones-title">Répartition des zones</h3>
+            <fieldset className="parameter-group">
+              <legend>Nombre de zones par branche</legend>
+              <p className={`field-note ${zoneCountsValid ? '' : 'field-note--error'}`} role="status">
+                {hasLocalZoneAllocation ? 'Répartition locale enregistrée.' : 'Répartition issue des paramètres globaux.'}
+                {' '}Pour le tour {formatNumber(detail.game_turn)} : {formatNumber(assumedZoneCount)} / {formatNumber(availableZones)} zones affectées ; {formatNumber(Math.max(0, availableZones - assumedZoneCount))} non affectée(s).
+                {!zoneCountsValid && ' La somme des zones ne doit pas dépasser le total disponible.'}
+              </p>
+              <div className="form-grid form-grid--three">
               <label className="form-field">
                 <span>Zones agricoles</span>
                 <input type="number" min="0" max={maxZoneCountFor('agricultural_zones')} step="1" value={assumptions.agricultural_zones} onChange={(e) => updateZoneCount('agricultural_zones', e.target.value)} />
@@ -908,11 +1121,12 @@ Attribue manuellement les niveaux entre les trois technologies. La somme ne peut
                 <span>Zones commerciales</span>
                 <input type="number" min="0" max={maxZoneCountFor('commercial_zones')} step="1" value={assumptions.commercial_zones} onChange={(e) => updateZoneCount('commercial_zones', e.target.value)} />
               </label>
-            </div>
+              </div>
+            </fieldset>
           </section>
 
-          <section className="assumption-section" aria-labelledby="assumptions-laws-title">
-            <h4 className="assumption-section__title" id="assumptions-laws-title">Lois</h4>
+          <section className="settings-section assumption-section" aria-labelledby="assumptions-laws-title">
+            <h3 className="settings-section__title assumption-section__title" id="assumptions-laws-title">Lois</h3>
             <fieldset className="parameter-group">
               <legend>Multiplicateurs des lois</legend>
               <div className="form-grid form-grid--three">
@@ -960,8 +1174,61 @@ Attribue manuellement les niveaux entre les trois technologies. La somme ne peut
             </fieldset>
           </section>
 
-          <section className="assumption-section" aria-labelledby="assumptions-other-title">
-            <h4 className="assumption-section__title" id="assumptions-other-title">Autres paramètres</h4>
+          <section className="settings-section assumption-section" aria-labelledby="assumptions-pillars-title">
+            <h3 className="settings-section__title assumption-section__title" id="assumptions-pillars-title">Piliers</h3>
+            <p className="field-note settings-section__note assumption-section__note">
+              Les proportions d’éducation déterminent le nombre entier de piliers disponibles (arrondi au plus proche) : 3 primaires, 7 secondaires et 9 supérieurs à 100 %. Chaque bonus possède une seule case et ne peut être sélectionné qu’une fois. Plusieurs bonus différents d’une même branche peuvent se cumuler (par exemple Industrie I + Industrie II). Les paramètres de Config servent de valeurs par défaut tant que les bonus ne sont pas personnalisés pour ce pays.
+            </p>
+            <fieldset className="parameter-group">
+              <legend>Piliers primaires</legend>
+              <p className="field-note" role="status">
+                {primaryPillarsAvailable === null ? 'Disponibilité indisponible pour ce tour.' : `${formatNumber(primaryPillarsAvailable)} disponible(s) · 0 occupé`}
+              </p>
+              <small>Aucun bonus primaire n’est paramétré pour le moment.</small>
+            </fieldset>
+            <fieldset className="parameter-group">
+              <legend>Piliers secondaires</legend>
+              <p className={`field-note ${secondaryPillarsValid && pillarCountsValidFormat ? '' : 'field-note--error'}`} role="status">
+                {secondaryPillarsAvailable === null
+                  ? `Disponibilité indisponible · ${formatNumber(industryPillarsOccupied)} occupé(s)`
+                  : `${formatNumber(industryPillarsOccupied)} / ${formatNumber(secondaryPillarsAvailable)} piliers occupés · ${formatNumber(Math.max(0, secondaryPillarsAvailable - industryPillarsOccupied))} disponible(s)`}
+                {!secondaryPillarsValid && ' Les bonus industrie dépassent la capacité secondaire.'}
+              </p>
+              <div className="form-grid form-grid--three">
+                {industryPillarBonuses.map((bonus) => (
+                  <div className="form-field" key={bonus.key}>
+                    <span>{bonus.label} · +{bonus.bonus} %</span>
+                    {renderPillarBonusCheckboxes(bonus, secondaryPillarsAvailable)}
+                    <small>Consomme {bonus.cost} pilier{bonus.cost > 1 ? 's' : ''} secondaire{bonus.cost > 1 ? 's' : ''}. {Number(assumptions[bonus.key]) > 0 ? 'Sélectionné.' : 'Non sélectionné.'}</small>
+                  </div>
+                ))}
+              </div>
+              <p className="field-note">Multiplicateur éducation des revenus industrie : <strong>{formatNumber(industryEducationMultiplier, { maximumFractionDigits: 2 })} %</strong> (10 % de base + bonus sélectionnés).</p>
+            </fieldset>
+            <fieldset className="parameter-group">
+              <legend>Piliers supérieurs</legend>
+              <p className={`field-note ${higherPillarsValid && pillarCountsValidFormat ? '' : 'field-note--error'}`} role="status">
+                {higherPillarsAvailable === null
+                  ? `Disponibilité indisponible · ${formatNumber(commercePillarsOccupied)} occupé(s)`
+                  : `${formatNumber(commercePillarsOccupied)} / ${formatNumber(higherPillarsAvailable)} piliers occupés · ${formatNumber(Math.max(0, higherPillarsAvailable - commercePillarsOccupied))} disponible(s)`}
+                {!higherPillarsValid && ' Les bonus commerce dépassent la capacité supérieure.'}
+              </p>
+              <div className="form-grid form-grid--two">
+                {commercePillarBonuses.map((bonus) => (
+                  <div className="form-field" key={bonus.key}>
+                    <span>{bonus.label} · +{bonus.bonus} %</span>
+                    {renderPillarBonusCheckboxes(bonus, higherPillarsAvailable)}
+                    <small>Consomme {bonus.cost} pilier{bonus.cost > 1 ? 's' : ''} supérieur{bonus.cost > 1 ? 's' : ''}. {Number(assumptions[bonus.key]) > 0 ? 'Sélectionné.' : 'Non sélectionné.'}</small>
+                  </div>
+                ))}
+              </div>
+              <p className="field-note">Multiplicateur éducation des revenus commerce : <strong>{formatNumber(commerceEducationMultiplier, { maximumFractionDigits: 2 })} %</strong> (10 % de base + bonus sélectionnés).</p>
+            </fieldset>
+            {!pillarCountsValidFormat && <p className="field-note field-note--error">Chaque bonus ne peut être sélectionné qu’une seule fois.</p>}
+          </section>
+
+          <section className="settings-section assumption-section" aria-labelledby="assumptions-other-title">
+            <h3 className="settings-section__title assumption-section__title" id="assumptions-other-title">Autres paramètres</h3>
             <fieldset className="parameter-group">
               <legend>Budget et financement</legend>
               <div className="form-grid form-grid--two">
@@ -994,8 +1261,21 @@ Attribue manuellement les niveaux entre les trois technologies. La somme ne peut
 
       </>}
     </section>
-    {detailsReady && !detailsLoading && orderedHistory.length > 0 && <PlayerHistoryCharts history={orderedHistory} playerName={selectedPlayerName} selectedTurn={selectedTurn} scenarioName={scenarios.find((scenario) => String(scenario.scenario_id) === scenarioId)?.scenario_name ?? 'scénario par défaut'} />}
+    {selectedPlayerId && !historyReady && <section ref={historyTriggerRef} className="panel page-panel history-lazy-prompt">
+      <div><h3>Historique et graphiques</h3><p>{loadingHistory ? 'Calcul de l’historique en cours…' : 'Les historiques sont préparés en arrière-plan après le chargement de la Vue générale ; une fiche ouverte avant la fin du calcul passe en priorité.'}</p></div>
+      <button className="secondary-button" type="button" disabled={loadingHistory} onClick={() => setHistoryRequestedKey(historyRequestKey)}>{loadingHistory ? 'Chargement…' : 'Charger l’historique'}</button>
+    </section>}
+    {historyReady && historyError && <section className="panel page-panel"><p className="notice notice--error" role="alert">{historyError}</p><button className="secondary-button" type="button" onClick={() => {
+      void retryPlayerHistory(selectedPlayerId, scenarioId || undefined).then(() => {
+        setHistoryError(null)
+        setHistoryLoadedKey('')
+        setHistoryRequestedKey(historyRequestKey)
+      }).catch((retryError: unknown) => {
+        setHistoryError(retryError instanceof Error ? retryError.message : 'Impossible de relancer le calcul historique.')
+      })
+    }}>Réessayer</button></section>}
+    {detailsReady && historyReady && orderedHistory.length > 0 && <Suspense fallback={<section className="panel page-panel"><p className="page-message">Préparation des graphiques historiques…</p></section>}><PlayerHistoryCharts history={orderedHistory} playerName={selectedPlayerName} selectedTurn={selectedTurn} scenarioName={scenarios.find((scenario) => String(scenario.scenario_id) === scenarioId)?.scenario_name ?? 'scénario par défaut'} /></Suspense>}
     {success && <p className="notice notice--success" role="status">{success}</p>}
-    {!detailsLoading && history.length === 0 && selectedPlayerId && <section className="panel page-panel"><p className="page-message">Aucun historique de calcul n’est disponible pour ce joueur.</p></section>}
+    {historyReady && history.length === 0 && !historyError && selectedPlayerId && <section className="panel page-panel"><p className="page-message">Aucun historique de calcul n’est disponible pour ce joueur.</p></section>}
   </div>
 }

@@ -6,6 +6,9 @@ export type WorldCountry = {
   name: string
   allianceId: string | null
   allianceName: string
+  playerHappiness: string | number | null
+  happinessTriggerEnabled: boolean
+  happinessTriggerThreshold: number
   militarySoldiers: number
   values: Record<WorldMetric | 'techProductivity', number>
   previousValues: Record<WorldMetric | 'techProductivity', number> | null
@@ -20,8 +23,6 @@ export type WorldTerritoryChange = {
   allianceId: string | null
   allianceName: string
   amount: number
-  /** Part du gain total attribuée à une expédition estimée (incluse dans amount). */
-  expeditionAmount: number
   battleDelta: number
   counterpart: string | null
   attributed: boolean
@@ -38,10 +39,9 @@ export type WorldMovement = {
   toAllianceId: string | null
   toAllianceName: string
   amount: number
-  outcome: 'victory' | 'peace' | 'expedition' | 'exchange' | 'unattributed'
-  source: 'official' | 'inferred' | 'expedition' | 'snapshot'
-  expeditionAction?: 'allocation'
-  classification?: 'chronology_validated' | 'certain_pending' | 'assumed' | 'expedition' | 'unresolved'
+  outcome: 'victory' | 'peace' | 'exchange' | 'unattributed'
+  source: 'official' | 'inferred' | 'snapshot'
+  classification?: 'chronology_validated' | 'certain_pending' | 'assumed' | 'unresolved'
   observedFromTurn?: number
   observedFromSnapshotId?: string
   observedToSnapshotId?: string
@@ -57,6 +57,26 @@ export type WorldRankingRow = {
   kind: 'alliance' | 'country'
   allianceId: string | null
   allianceName: string
+  playerHappiness?: string | number | null
+  happinessTriggerEnabled?: boolean
+  happinessTriggerThreshold?: number
+}
+export type AllianceTrackingEvent = {
+  id: string
+  turn: number
+  observedAt: string | null
+  kind: 'departure' | 'arrival' | 'creation'
+  playerId: string | null
+  playerName: string | null
+  allianceId: string | null
+  allianceName: string
+  fromAllianceId: string | null
+  fromAllianceName: string
+  toAllianceId: string | null
+  toAllianceName: string
+  fromSnapshotId: string | null
+  toSnapshotId: string
+  source: 'snapshot'
 }
 export type WorldData = {
   currentTurn: number | null
@@ -65,8 +85,7 @@ export type WorldData = {
   alliances: Array<{id:string; allianceId:string|null; allianceName:string}>
   countries: WorldCountry[]
   movements: WorldMovement[]
-  allianceExpeditionBalances: Array<{ allianceId: string; allianceName: string; remainingKm2: number }>
-  expeditionBlockedIntervals: Array<{ turn: number; unmatchedLossKm2: number }>
+  allianceTracking: AllianceTrackingEvent[]
   warHistoryAvailable: boolean
   warHistoryStale: boolean
   gains: WorldTerritoryChange[]

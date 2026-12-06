@@ -1,0 +1,143 @@
+/* Simulateur de guerre */
+.war-page { gap: 20px; }
+.war-create-form { display: grid; gap: 15px; padding: 0 var(--content-gutter) 18px; }
+.war-create-form > .form-field { max-width: 640px; }
+.war-create-form__countries { padding: 0; }
+.war-create-form__actions { justify-content: flex-start; margin: 0; padding: 4px 0 0; }
+.war-empty-message { margin: 0; padding: 0 var(--content-gutter) 20px; color: var(--color-text-muted); font-size: .9rem; }
+.war-list { display: grid; }
+.war-list__item { display: flex; align-items: center; gap: 13px; width: 100%; padding: 15px var(--content-gutter); text-align: left; color: var(--color-text); background: transparent; border: 0; border-top: 1px solid var(--color-border); cursor: pointer; }
+.war-list__item:hover { background: rgba(48, 6, 32, .24); }
+.war-status-dot { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 50%; background: #d3a24f; }
+.war-status-dot.completed { background: #6ea88b; }
+.war-list__main { display: grid; flex: 1; min-width: 0; gap: 4px; }
+.war-list__main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.war-list__main small, .war-list__score small { color: var(--color-text-muted); font-size: .78rem; }
+.war-list__main small span { padding: 0 4px; }
+.war-list__score { display: grid; gap: 4px; text-align: right; white-space: nowrap; }
+.war-list__score strong { font-variant-numeric: tabular-nums; }
+.war-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.war-status-label { padding: 6px 10px; color: #e8c783; background: rgba(177, 130, 48, .13); border: 1px solid rgba(177, 130, 48, .35); border-radius: 999px; font-size: .78rem; font-weight: 700; }
+.war-status-label.completed { color: #9dd5b9; background: rgba(65, 135, 96, .13); border-color: rgba(65, 135, 96, .35); }
+.war-overview > .panel-header { padding-bottom: 12px; }
+.war-battle-editor-panel { scroll-margin-top: 22px; }
+.war-score-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0 var(--content-gutter) 18px; }
+.war-score-card { display: grid; gap: 5px; padding: 15px 16px; background: rgba(58, 88, 145, .15); border: 1px solid rgba(88, 121, 183, .28); border-radius: 12px; }
+.war-score-card--defender { background: rgba(107, 89, 61, .13); border-color: rgba(170, 138, 82, .28); }
+.war-score-card > span { color: var(--color-text-muted); font-size: .82rem; font-weight: 600; }
+.war-score-card > strong { font-size: 2rem; font-variant-numeric: tabular-nums; }
+.war-score-card > small { color: var(--color-text-muted); font-size: .78rem; }
+.war-finish-notice { display: flex; align-items: center; gap: 11px; margin: 0 var(--content-gutter) 18px; padding: 12px 14px; color: #a9d9be; background: rgba(48, 113, 79, .13); border: 1px solid rgba(78, 156, 112, .35); border-radius: 10px; }
+.war-finish-notice div { display: grid; gap: 3px; }
+.war-finish-notice small { color: #94b9a3; }
+.war-battalions-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 0 var(--content-gutter); }
+.war-battalion-editor { min-width: 0; padding: 15px; background: rgba(10, 17, 31, .34); border: 1px solid var(--color-border); border-radius: 12px; }
+.war-battalion-editor__header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; color: var(--color-accent-strong); }
+.war-battalion-editor__header .eyebrow { margin: 0 0 4px; }
+.war-battalion-editor__header h3 { margin: 0; font-size: 1rem; }
+.war-battalion-editor > .form-field { margin-bottom: 14px; }
+.war-blazon-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.war-blazon-grid .form-field { gap: 5px; font-size: .8rem; }
+.war-blazon-grid .form-field input { min-height: 37px; padding: 7px 9px; }
+.war-battalion-editor__hint { margin: 13px 0 0; color: var(--color-text-muted); font-size: .8rem; }
+.war-battalion-editor__hint strong { color: var(--color-text-strong); }
+.war-battle-history { display: grid; gap: 14px; padding: 0 var(--content-gutter) 18px; }
+.war-battle-card { min-width: 0; padding: 17px; background: #030003; border: 1px solid #351026; border-radius: 13px; box-shadow: 0 8px 22px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.018); }
+.war-battle-card.is-editing { background: #080208; border-color: #b52c89; box-shadow: inset 3px 0 0 var(--retro-magenta), 0 0 18px rgba(255,69,203,.10); }
+.war-battle-card__result { display: grid; gap: 12px; padding: 12px 0; background: transparent; border: 0; border-radius: 0; }
+.war-battle-card__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 15px; }
+.war-battle-card__header .eyebrow { margin: 0 0 5px; }
+.war-battle-card__header h3 { margin: 0; font-size: 1rem; }
+.war-battle-card__actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.war-tie-badge { padding: 5px 8px; color: #e9c987; background: rgba(173, 132, 59, .13); border-radius: 7px; font-size: .72rem; }
+.war-battle-powers { display: grid; grid-template-columns: minmax(0, 1fr) 40px minmax(0, 1fr); align-items: center; gap: 10px; padding: 12px; background: rgba(7, 13, 26, .24); border-radius: 10px; }
+.war-battle-powers > div:not(.war-vs) { display: grid; justify-items: center; gap: 5px; min-width: 0; }
+.war-battle-powers small { color: var(--color-text-muted); text-align: center; }
+.war-battle-powers strong { color: var(--color-text); font-size: 1.25rem; font-variant-numeric: tabular-nums; text-align: center; overflow-wrap: anywhere; }
+.war-battle-powers span { color: var(--color-text-muted); font-size: .82rem; text-align: center; }
+.war-battle-powers .winner strong { color: #a9d2b7; }
+.war-vs { color: var(--color-text-muted); font-size: .72rem; font-weight: 800; text-align: center; }
+.war-battle-details-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; padding-top: 12px; border-top: 1px solid #321126; }
+.war-battle-details-grid > div { display: grid; gap: 4px; min-width: 0; padding: 10px; background: rgba(75, 96, 133, .1); border-radius: 8px; }
+.war-battle-details-grid small, .war-battle-details-grid span { color: var(--color-text-muted); font-size: .74rem; }
+.war-battle-details-grid strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.war-battle-demobilization { display: grid; gap: 5px; margin: 10px 0; padding: 10px 12px; color: var(--color-text-muted); background: rgba(75, 96, 133, .08); border-radius: 8px; font-size: .78rem; }
+.war-battle-card__more { margin-top: 12px; padding: 0 12px; color: var(--color-text-muted); background: #070207; border: 1px solid #321126; border-radius: 9px; font-size: .8rem; }
+.war-battle-card__more summary { padding: 11px 0; color: #e8c5dd; cursor: pointer; font-weight: 700; }
+.war-battle-card__more[open] summary { margin-bottom: 8px; border-bottom: 1px solid #321126; }
+.war-battle-side-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 8px 0 12px; }
+.war-battle-side-column { min-width: 0; padding: 12px; background: #030003; border: 1px solid #351026; border-radius: 9px; }
+.war-battle-side-column > h4 { margin: 0 0 6px; color: var(--color-text); font-size: .92rem; }
+.war-battle-side-column > p { margin: 5px 0 10px; line-height: 1.45; }
+.war-battalion-detail-list { display: grid; gap: 10px; margin-top: 10px; }
+.war-battalion-detail-card { min-width: 0; padding: 12px; background: #080408; border: 1px solid #4a1b37; border-radius: 9px; box-shadow: inset 0 1px 0 rgba(255,255,255,.02); }
+.war-battalion-detail-card__header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 5px 10px; margin-bottom: 10px; color: var(--color-text); }
+.war-battalion-detail-card__header span { color: var(--color-text-muted); font-size: .72rem; }
+.war-battalion-detail-card__stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+.war-battalion-detail-card__stats > div { display: grid; gap: 3px; min-width: 0; padding: 7px 8px; background: rgba(75, 96, 133, .1); border-radius: 7px; }
+.war-battalion-detail-card__stats small { color: var(--color-text-muted); font-size: .68rem; }
+.war-battalion-detail-card__stats strong { overflow-wrap: anywhere; color: var(--color-text); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.war-blazon-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; }
+.war-blazon-summary span { display: grid; justify-items: center; gap: 3px; padding: 7px 3px; color: #73829e; background: rgba(7, 13, 26, .28); border-radius: 6px; }
+.war-blazon-summary span.is-present { color: var(--color-accent-strong); background: rgba(73, 104, 165, .16); }
+.war-blazon-summary small { font-size: .6rem; font-weight: 700; }
+.war-blazon-summary strong { font-size: .84rem; }
+.war-battle-card__footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--color-border); color: var(--color-text-muted); font-size: .77rem; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 760px) {
+  .war-battalions-grid, .war-battle-side-details { grid-template-columns: 1fr; }
+  .war-list__item { gap: 8px; padding-left: 14px; padding-right: 14px; }
+  .war-list__main small { display: grid; line-height: 1.4; }
+  .war-battle-history { padding-left: 12px; padding-right: 12px; }
+  .war-battle-card { padding: 13px; }
+  .war-battle-card__result { padding: 9px; }
+}
+@media (max-width: 480px) {
+  .war-score-grid { gap: 8px; }
+  .war-score-card { padding: 12px 10px; }
+  .war-score-card > strong { font-size: 1.5rem; }
+  .war-blazon-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .war-battle-powers { grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr); gap: 5px; }
+  .war-battle-powers strong { font-size: 1rem; }
+  .war-battle-details-grid { grid-template-columns: 1fr 1fr; }
+  .war-battle-details-grid > div:last-child { grid-column: 1 / -1; }
+  .war-list__score { display: none; }
+}
+
+
+/* v4.3.39 — avertissements non bloquants de mobilisation théorique. */
+.war-capacity-notice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  margin: 10px 0;
+  padding: 11px 13px;
+  color: #ffe2b8;
+  background: rgba(92, 48, 10, .2);
+  border: 1px solid rgba(225, 160, 76, .46);
+  border-radius: 9px;
+}
+.war-capacity-notice > svg {
+  margin-top: 2px;
+  color: #ffc16f;
+}
+.war-capacity-notice strong {
+  display: block;
+  margin-bottom: 3px;
+  color: #ffd49a;
+  font-size: .86rem;
+}
+.war-capacity-notice p {
+  margin: 0;
+  color: #f0d7b8;
+  font-size: .82rem;
+  line-height: 1.45;
+}
+.war-capacity-notice small {
+  display: block;
+  margin-top: 5px;
+  color: #c9ab89;
+  font-size: .76rem;
+  line-height: 1.4;
+}

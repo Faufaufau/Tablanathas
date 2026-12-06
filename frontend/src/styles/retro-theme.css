@@ -1,0 +1,980 @@
+/*
+ * Refonte rétro/synthwave globale.
+ * Couleurs de marque : noir #000000 et prune #300620.
+ * Les touches magenta et cyan servent à la hiérarchie, pas à remplacer la palette.
+ */
+:root {
+  --retro-magenta: #ff45cb;
+  --retro-magenta-soft: #a91a78;
+  --retro-cyan: #00A0CE;
+  --retro-violet: #9c62ff;
+  --retro-shadow: 0 18px 48px rgba(0, 0, 0, .48), 0 0 26px rgba(48, 6, 32, .12);
+}
+
+html { background: #000; }
+body {
+  position: relative;
+  color: var(--color-text);
+  background: #000000;
+  background-attachment: fixed;
+}
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: .16;
+  background-image:
+    linear-gradient(rgba(255, 69, 203, .10) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 160, 206, .07) 1px, transparent 1px);
+  background-size: 58px 58px;
+  mask-image: linear-gradient(to bottom, rgba(0,0,0,.8), transparent 78%);
+}
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 45%, rgba(0,0,0,.42) 100%);
+}
+#root { position: relative; z-index: 1; min-height: 100vh; }
+
+h1, h2, h3, h4, .stat-card__value {
+  font-family: var(--font-heading);
+  letter-spacing: .015em;
+}
+h1 { text-shadow: 0 0 22px rgba(255, 69, 203, .18); }
+h2 { text-shadow: 0 0 16px rgba(255, 69, 203, .10); }
+.eyebrow {
+  color: var(--retro-cyan);
+  letter-spacing: .19em;
+  text-shadow: 0 0 12px rgba(0, 160, 206, .24);
+}
+.subtitle, .panel-header p { color: #b49aae; }
+::selection { color: #fff; background: rgba(169, 26, 120, .72); }
+
+.page {
+  width: min(var(--page-max-width), 100%);
+  padding-top: 32px;
+}
+.app-header { margin-bottom: 22px; }
+.brand-mark {
+  color: var(--retro-magenta);
+  background: #000000;
+  border: 1px solid rgba(255, 69, 203, .58);
+  border-radius: 12px;
+  box-shadow: 0 0 0 3px rgba(48, 6, 32, .18), 0 0 26px rgba(255, 69, 203, .16);
+}
+.brand-lockup h1 { color: #fff5fd; }
+.app-nav {
+  position: relative;
+  padding: 7px;
+  background: rgba(5, 1, 5, .92);
+  border: 1px solid #491333;
+  border-radius: 10px;
+  box-shadow: 0 8px 26px rgba(0,0,0,.3), inset 0 1px rgba(255,255,255,.025);
+}
+.app-nav__item {
+  min-height: 40px;
+  color: #b99db4;
+  border-radius: 6px;
+  transition: color .18s ease, background .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+.app-nav__item:hover {
+  color: #fff;
+  background: rgba(48, 6, 32, .28);
+  border-color: rgba(255, 69, 203, .22);
+}
+.app-nav__item.active {
+  color: #fff5fd;
+  background: linear-gradient(110deg, rgba(48, 6, 32, .88), rgba(54, 7, 48, .82));
+  border-color: rgba(255, 69, 203, .52);
+  box-shadow: inset 0 0 18px rgba(255, 69, 203, .08), 0 0 18px rgba(255, 69, 203, .12);
+}
+.nav-beta {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 2px;
+  padding: 2px 5px;
+  color: var(--retro-cyan);
+  background: rgba(0, 160, 206, .08);
+  border: 1px solid rgba(0, 160, 206, .34);
+  border-radius: 4px;
+  font-family: var(--font-heading);
+  font-size: .62rem;
+  font-weight: 700;
+  letter-spacing: .06em;
+  line-height: 1.2;
+  text-shadow: 0 0 8px rgba(0, 160, 206, .32);
+}
+.nav-count {
+  color: #ffe0f6;
+  background: rgba(255, 69, 203, .18);
+  border: 1px solid rgba(255, 69, 203, .24);
+}
+.page-title-row h2 { color: #fff3fc; }
+.page-meta, .turn-badge {
+  color: #d6bfd2;
+  background: rgba(18, 5, 16, .9);
+  border: 1px solid #4d1639;
+  box-shadow: 0 0 16px rgba(48, 6, 32, .12);
+}
+.turn-badge--select select { color: #fff2fc; background: #080308; border-color: #642047; }
+.app-footer { border-color: #351027; color: #80647a; }
+
+.panel, .stat-card {
+  background: linear-gradient(145deg, rgba(17, 7, 16, .97), rgba(7, 3, 8, .97));
+  border: 1px solid #42102f;
+  border-radius: 12px;
+  box-shadow: var(--retro-shadow);
+}
+.panel { overflow: hidden; }
+.panel-header {
+  border-bottom: 1px solid rgba(104, 28, 76, .35);
+}
+.panel-header > svg, .page-panel-header > svg { color: var(--retro-cyan); filter: drop-shadow(0 0 7px rgba(0,160,206,.28)); }
+.stat-card {
+  position: relative;
+  overflow: hidden;
+  padding: 21px;
+}
+.stat-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--retro-magenta), var(--retro-cyan), transparent);
+  opacity: .75;
+}
+.stat-card__label { color: #b69caf; }
+.stat-card__value { color: #fff4fc; text-shadow: 0 0 18px rgba(255,69,203,.16); }
+.stat-card__description { color: #947a8e; }
+
+.primary-button, .auth-submit {
+  color: #fff;
+  background: linear-gradient(115deg, #300620, #8e0e64 72%, #5b124f);
+  border: 1px solid #e43bb5;
+  border-radius: 7px;
+  box-shadow: 0 0 0 1px rgba(255,69,203,.08), 0 5px 18px rgba(48,6,32,.26);
+  letter-spacing: .025em;
+}
+.primary-button:hover:not(:disabled), .auth-submit:hover:not(:disabled) {
+  background: linear-gradient(115deg, #75104f, #a91a78 72%, #722069);
+  box-shadow: 0 0 20px rgba(255,69,203,.22);
+}
+.secondary-button, .logout-button {
+  color: #e7d4e3;
+  background: linear-gradient(145deg, #180b17, #0b050b);
+  border: 1px solid #54203f;
+  border-radius: 7px;
+}
+.secondary-button:hover:not(:disabled), .logout-button:hover {
+  color: #fff;
+  background: #280d23;
+  border-color: #a52c7d;
+}
+.danger-button {
+  color: #ffb0bd;
+  background: rgba(93, 12, 36, .2);
+  border-color: #8d294e;
+  border-radius: 7px;
+}
+.danger-button:hover:not(:disabled) { background: rgba(148, 18, 60, .32); border-color: #ef557d; }
+.player-link { color: #ff9de5; }
+.player-link:hover { color: #fff; }
+.player-count {
+  color: #ffb8ec;
+  background: rgba(48, 6, 32, .32);
+  border: 1px solid rgba(255, 69, 203, .22);
+  border-radius: 7px;
+}
+.pagination { border-color: #38112c; }
+.pagination__count { color: #9d8297; }
+.pagination__controls button {
+  color: #c9b2c5;
+  background: #100710;
+  border-color: #51203e;
+  border-radius: 6px;
+}
+.pagination__controls button:hover:not(:disabled) { background: #35102c; }
+.pagination__controls button.is-current {
+  color: #fff;
+  background: #300620;
+  border-color: #e43bb5;
+  box-shadow: 0 0 13px rgba(255,69,203,.17);
+}
+.notice--error { color: #ffc0ca; background: rgba(100, 8, 34, .27); border-color: #8d294e; }
+.notice--success { color: #a6f5d3; background: rgba(14, 79, 61, .22); border-color: #25745e; }
+.notice--warning { color: #ffe0a6; background: rgba(103, 65, 12, .22); border-color: #9c7131; }
+.historical-view-notice { color: #f3c9e9; background: rgba(48,6,32,.22); border-color: #84235f; }
+
+.form-field, .auth-form label { color: #decadb; }
+.form-field input, .form-field select, .auth-form input,
+.world-filter-row select, .world-controls select, .world-alliance-search {
+  color: #fff0fb;
+  background: linear-gradient(180deg, #0d050c, #060206);
+  border: 1px solid #55203f;
+  border-radius: 7px;
+  box-shadow: inset 0 1px 5px rgba(0,0,0,.42);
+}
+.form-field input:focus, .form-field select:focus, .auth-form input:focus,
+.world-filter-row select:focus, .world-controls select:focus, .world-alliance-search:focus {
+  border-color: var(--retro-magenta);
+  box-shadow: 0 0 0 3px rgba(255,69,203,.13), 0 0 15px rgba(255,69,203,.08);
+}
+.form-field small, .field-note { color: #9a7e92; }
+
+.world-alliance-search {
+  box-sizing: border-box;
+  display: block;
+  width: min(420px, 72vw);
+  min-width: min(260px, 100%);
+  min-height: 42px;
+  padding: 10px 12px;
+  color: #fff0fb;
+  background: linear-gradient(180deg, #0d050c, #060206);
+  border: 1px solid #55203f;
+  border-radius: 7px;
+  box-shadow: inset 0 1px 5px rgba(0,0,0,.42);
+  font: inherit;
+  font-size: .95rem;
+}
+.world-alliance-search::placeholder { color: #927b8c; opacity: 1; }
+.world-alliance-search:focus {
+  border-color: var(--retro-magenta);
+  box-shadow: 0 0 0 3px rgba(255,69,203,.13), 0 0 15px rgba(255,69,203,.08);
+}
+.world-alliance-search::-webkit-search-cancel-button { cursor: pointer; filter: grayscale(1) brightness(1.7); }
+@media (max-width: 600px) {
+  .world-alliance-search { width: min(100%, 420px); min-width: 0; }
+}
+.checkbox-row {
+  color: #ead9e7;
+  background: #0c050b;
+  border-color: #55203f;
+}
+.checkbox-row input[type='checkbox'], .world-toggle input, input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-content: center;
+  flex: 0 0 19px;
+  width: 19px;
+  height: 19px;
+  min-width: 19px;
+  min-height: 19px;
+  margin: 0;
+  padding: 0;
+  color: #ffffff;
+  background: #030003;
+  border: 1px solid #713252;
+  border-radius: 5px;
+  box-shadow: inset 0 1px 4px rgba(0,0,0,.7), 0 0 0 1px rgba(48,6,32,.22);
+  cursor: pointer;
+  transition: background .16s ease, border-color .16s ease, box-shadow .16s ease;
+}
+.checkbox-row input[type='checkbox']:checked, .world-toggle input:checked, input[type='checkbox']:checked {
+  background: linear-gradient(145deg, #580b3e, #300620 72%);
+  border-color: var(--retro-magenta);
+  box-shadow: 0 0 9px rgba(255,69,203,.22), inset 0 0 8px rgba(255,69,203,.12);
+}
+.checkbox-row input[type='checkbox']:checked::after, .world-toggle input:checked::after, input[type='checkbox']:checked::after {
+  content: '';
+  width: 8px;
+  height: 4px;
+  margin-top: -2px;
+  border-left: 2px solid #fff4fc;
+  border-bottom: 2px solid #fff4fc;
+  transform: rotate(-45deg);
+}
+input[type='checkbox']:focus-visible { outline: 2px solid var(--retro-cyan); outline-offset: 3px; }
+input[type='checkbox']:disabled { opacity: .42; cursor: not-allowed; }
+input[type='radio'] { accent-color: var(--retro-magenta); }
+
+.player-table th, .anathas-table th {
+  color: #e6a8d7;
+  background: #1c0718;
+  border-color: #42102f;
+}
+.player-table td, .anathas-table td { border-color: #351027; }
+.player-table tbody tr:hover, .anathas-table tbody tr:hover { background: rgba(48,6,32,.2); }
+.ranking-tab {
+  color: #c1a8bc;
+  background: #100710;
+  border-color: #51203e;
+  border-radius: 7px;
+}
+.ranking-tab:hover { color: #fff; background: #2a0a23; }
+.ranking-tab.active { color: #fff; background: #300620; border-color: #ed49bf; box-shadow: 0 0 15px rgba(255,69,203,.12); }
+.rank-number { color: #ffc0ee; background: rgba(48,6,32,.42); border: 1px solid #642047; }
+.history-chart, .history-capture-detail, .raw-data-group, .detail-stat,
+.history-stat, .economic-scenario-value, .admin-user-row, .admin-usage-card,
+.admin-quota-notes, .admin-usage-month, .anathas-snapshot-summary > div {
+  background: linear-gradient(145deg, rgba(25,8,22,.95), rgba(9,4,9,.96));
+  border-color: #42102f;
+}
+.anathas-table code { color: #ff9de5; }
+.anathas-rank { color: #ffe0f6; background: rgba(48,6,32,.42); }
+.anathas-json { color: #ead5e6; background: #050105; border-color: #42102f; }
+.admin-user-row__identity strong { color: #fff2fc; }
+.admin-user-row__identity span, .admin-user-row__identity small { color: #b69caf; }
+.role-tag--admin { color: #ffb8ec; background: rgba(48,6,32,.3); border-color: #8c2869; }
+
+.auth-page { position: relative; z-index: 1; }
+.auth-card {
+  background: linear-gradient(145deg, rgba(19,5,16,.98), rgba(5,2,6,.99));
+  border-color: #6c1b50;
+  border-radius: 13px;
+  box-shadow: 0 24px 80px rgba(0,0,0,.58), 0 0 36px rgba(48,6,32,.22);
+}
+.auth-icon { color: #ff9de5; background: #2a0922; border-color: #8b286a; border-radius: 9px; }
+.auth-description { color: #b69caf; }
+.auth-loading { color: #c9a9c2; }
+
+/* Monde : les graphiques gardent leurs couleurs de données, les surfaces restent noires. */
+.world-treemap { background: #070307; border-color: #592044; box-shadow: inset 0 0 30px rgba(48,6,32,.14); }
+.world-filter-row label, .world-controls label { color: #c4a9bd; }
+.world-toggle { color: #e4cee0; border-color: #55203f; background: rgba(15,5,13,.85); border-radius: 7px; }
+.world-method-note, .world-war-history__heading span { color: #a78ba1; }
+.world-ranking-kind { border-color: #642047; color: #e6c6df; background: rgba(48,6,32,.18); }
+.world-treemap-legend, .world-alliance-legend { color: #c4a9bd; }
+
+/* Simulateur de guerre : encadrés lisibles et actions de suppression explicites. */
+.war-list__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px var(--content-gutter);
+  border-top: 1px solid #351027;
+  background: transparent;
+}
+.war-list__item:hover { background: rgba(48,6,32,.12); }
+.war-list__open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 13px;
+  padding: 5px 0;
+  color: var(--color-text);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.war-list__open:hover .war-list__main strong { color: #ffb5ea; }
+.war-list__delete { flex: 0 0 auto; min-height: 34px; padding: 6px 9px; font-size: .78rem; }
+.war-delete-icon-button { min-width: 38px; min-height: 38px; padding: 8px; }
+.war-status-label { color: #ffd17e; background: rgba(120,74,14,.18); border-color: rgba(210,150,52,.35); }
+.war-status-label.completed { color: #9af0c6; background: rgba(23,104,75,.18); border-color: rgba(67,183,132,.34); }
+.war-score-card { background: linear-gradient(140deg, rgba(48,6,32,.28), rgba(20,5,18,.72)); border-color: #722254; }
+.war-score-card--defender { background: linear-gradient(140deg, rgba(31,13,39,.5), rgba(12,5,13,.78)); border-color: #4a2358; }
+.war-battalion-editor, .war-battalion-detail-card {
+  background: linear-gradient(145deg, rgba(24,7,21,.94), rgba(8,3,8,.95));
+  border-color: #55203f;
+  border-radius: 9px;
+}
+.war-battle-card.is-editing { background: rgba(48,6,32,.14); box-shadow: inset 3px 0 0 var(--retro-magenta); }
+.war-battle-powers { background: rgba(3,1,4,.72); border: 1px solid #351027; }
+.war-battle-powers .winner strong { color: #83f0c4; text-shadow: 0 0 12px rgba(130,239,195,.15); }
+.war-battle-powers > div:not(.war-vs) { padding: 8px; border-radius: 7px; }
+.war-battle-powers > div.winner { background: rgba(48,6,32,.2); }
+.war-vs { color: var(--retro-cyan); text-shadow: 0 0 9px rgba(0,160,206,.34); }
+.war-battle-details-grid > div, .war-battalion-detail-card__stats > div { background: rgba(48,6,32,.13); border: 1px solid rgba(95,25,70,.46); }
+.war-blazon-summary span { color: #826c7d; background: rgba(3,1,4,.72); }
+.war-blazon-summary span.is-present { color: #ff9de5; background: rgba(48,6,32,.35); }
+.war-finish-notice { color: #a6f5d3; background: rgba(15,83,60,.19); border-color: rgba(64,171,126,.36); }
+
+button, input, select, summary { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, a:focus-visible, summary:focus-visible,
+input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--retro-cyan);
+  outline-offset: 3px;
+}
+button:disabled { filter: saturate(.55); }
+
+@media (max-width: 700px) {
+  .war-list__item { align-items: stretch; gap: 7px; padding: 10px 14px; }
+  .war-list__open { gap: 8px; }
+  .war-list__delete { align-self: center; width: 38px; min-width: 38px; padding: 8px; }
+  .war-list__delete span { display: none; }
+}
+
+/* Configuration et fiches joueurs : habillage des composants plus spécialisés. */
+.snapshot-history-stats > div, .detail-toolbar__meta {
+  background: linear-gradient(145deg, #190a17, #080308);
+  border-color: #51203e;
+}
+.snapshot-history-stats span, .detail-toolbar__meta span,
+.detail-stat span, .history-capture-heading p:not(.eyebrow) { color: #aa8fa5; }
+.snapshot-history-stats strong, .detail-stat strong, .raw-data-item dd { color: #f4e7f2; }
+.history-run {
+  color: #e7d4e3;
+  background: #100710;
+  border-color: #51203e;
+}
+.history-run:hover:not(:disabled) { background: #2a0a23; }
+.history-run.active { background: rgba(48,6,32,.5); border-color: #d638a8; box-shadow: inset 3px 0 #ff45cb; }
+.history-run small, .history-run__date { color: #c59cbb; }
+.history-capture-detail, .scenario-editor, .economic-scenario-list,
+.raw-data-group, .country-note-panel {
+  background: linear-gradient(145deg, rgba(20,6,17,.94), rgba(7,3,8,.95));
+  border-color: #42102f;
+}
+.history-capture-heading { border-color: #42102f; }
+.detail-toolbar__meta strong, .detail-heading-row h3 { color: #fff1fb; }
+.detail-heading-row p { color: #b69caf; }
+.detail-stat { background: linear-gradient(145deg, #1a0917, #0b050b); border-color: #51203e; }
+.day-assumptions { background: rgba(48,6,32,.16); border-color: #642047; }
+.details-loading__status, .details-loading__card { background: rgba(19,5,16,.82); border-color: #42102f; }
+.details-loading__status p { color: #b69caf; }
+.details-loading__spinner { border-color: rgba(255,69,203,.2); border-top-color: var(--retro-cyan); }
+.details-loading__line, .details-loading__chart {
+  background: linear-gradient(90deg, rgba(48,6,32,.2), rgba(255,69,203,.28), rgba(0,160,206,.14), rgba(48,6,32,.2));
+  background-size: 220% 100%;
+}
+.economic-scenario-value { background: rgba(48,6,32,.16); border-color: rgba(255,69,203,.2); }
+.economic-scenario-value--best { background: rgba(48,6,32,.28); border-color: rgba(255,69,203,.58); }
+.raw-data-group__title, .assumption-section__title { color: #ff9de5; border-color: #51203e; }
+.raw-data-item, .raw-description-field { border-color: rgba(138,48,105,.24); }
+.raw-description, .raw-description-field dd { color: #d1b9cc; }
+.raw-description h3, .raw-description h4, .raw-description th { color: #ffe0f6; }
+.raw-description blockquote { color: #d9c4d5; border-left-color: var(--retro-magenta); background: rgba(48,6,32,.18); }
+.raw-description pre { color: #f2dced; background: #050105; border: 1px solid #42102f; }
+.raw-description code { color: #ff9de5; }
+.raw-description a { color: var(--retro-cyan); }
+.raw-description th, .raw-description td { border-color: rgba(138,48,105,.38); }
+.country-note-panel textarea:focus { outline-color: rgba(0,160,206,.3); }
+
+.scenario-list__item {
+  color: #ead9e7;
+  background: #100710;
+  border-color: #51203e;
+}
+.scenario-list__item:hover { background: #2a0a23; }
+.scenario-list__item.active { background: rgba(48,6,32,.48); border-color: #d638a8; box-shadow: inset 3px 0 var(--retro-magenta), 0 0 14px rgba(255,69,203,.08); }
+.scenario-list__item small { color: #ad91a7; }
+.scenario-default { color: #ff9de5; }
+.parameter-group { border-color: #42102f; }
+.parameter-group > legend { color: #f0cce6; }
+.config-parameter-section__title { color: #ff9de5; }
+
+.world-war-source--official { color: #b7eeff; background: rgba(35,128,153,.18); border-color: rgba(0,160,206,.3); }
+.world-war-source--inferred { color: #ffd9a2; background: rgba(160,94,25,.18); }
+.world-war-source--snapshot { color: #dec9dc; background: rgba(48,6,32,.22); border-color: rgba(255,69,203,.22); }
+.world-alliance-path strong { color: #f4dff0; }
+.world-alliance-path > span:first-child { color: #b69caf; }
+.admin-snapshot-status__stats > div { background: rgba(22,7,19,.84); border-color: #42102f; }
+
+
+/* v4.3.38 — confirmation interne, cases à cocher synthwave et fonds noirs. */
+.brand-mark, .app-nav,
+.panel, .stat-card, .auth-card,
+.page-meta, .turn-badge, .turn-badge--select select,
+.secondary-button, .logout-button,
+.pagination__controls button,
+.form-field input, .form-field select, .auth-form input,
+.world-filter-row select, .world-controls select, .checkbox-row,
+.player-table th, .anathas-table th, .ranking-tab,
+.history-chart, .history-capture-detail, .raw-data-group, .detail-stat,
+.history-stat, .economic-scenario-value, .admin-user-row, .admin-usage-card,
+.admin-quota-notes, .admin-usage-month, .anathas-snapshot-summary > div,
+.world-treemap, .world-toggle,
+.war-score-card, .war-score-card--defender, .war-battalion-editor,
+.war-battalion-detail-card, .war-battle-powers, .war-battle-demobilization,
+.war-battle-details-grid > div, .war-battalion-detail-card__stats > div,
+.snapshot-history-stats > div, .history-run,
+.history-capture-detail, .scenario-editor, .economic-scenario-list,
+.country-note-panel, .details-loading__status, .details-loading__card,
+.detail-toolbar__meta, .raw-description blockquote, .raw-description pre,
+.history-run-list, .history-capture-detail, .admin-user-editor,
+.scenario-list__item, .admin-snapshot-status__stats > div {
+  background: #000000;
+}
+
+/* Les états sélectionnés conservent une touche prune pour rester identifiables. */
+.app-nav__item.active,
+.pagination__controls button.is-current,
+.ranking-tab.active,
+.history-run.active,
+.scenario-list__item.active,
+.war-battle-card.is-editing {
+  background-color: #300620;
+}
+
+.history-lazy-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.history-lazy-prompt h3 { margin: 0 0 4px; color: #fff1fb; }
+.history-lazy-prompt p { margin: 0; color: #b69caf; }
+@media (max-width: 700px) {
+  .history-lazy-prompt { align-items: stretch; flex-direction: column; }
+}
+
+/* Compléments : les sous-panneaux restent noirs également. */
+.day-assumptions, .world-resource-tile, .anathas-json,
+.economic-scenario-value, .economic-scenario-value--best, .detail-stat,
+.raw-description pre, .history-run-list {
+  background: #000000;
+}
+
+
+/* v4.3.39 — lisibilité des petites informations et bordure dégradée commune. */
+.page-content small {
+  font-size: max(.76rem, .9em);
+}
+.nav-beta { font-size: .7rem; }
+.war-blazon-summary small { font-size: .74rem; }
+.world-ranking-kind { font-size: .76rem; }
+.world-peace-result small { font-size: .76rem; }
+.world-war-source { font-size: .75rem; }
+.happiness-flag { font-size: .74rem; }
+.world-alliance-event { font-size: .76rem; }
+.world-movement-classification { font-size: .74rem; }
+@media (max-width: 700px) {
+  .world-ranking-kind { font-size: .74rem; }
+}
+
+/* Un même liseré magenta/cyan relie les cartes, sous-panneaux et encadrés. */
+.panel, .stat-card, .auth-card,
+.detail-stat, .history-stat, .history-chart, .history-capture-detail,
+.raw-data-group, .economic-scenario-value, .admin-user-row,
+.admin-usage-card, .admin-quota-notes, .admin-usage-month,
+.anathas-snapshot-summary > div, .world-treemap,
+.world-toggle, .war-score-card, .war-battalion-editor, .war-battle-card,
+.war-battalion-detail-card, .war-battle-powers > div,
+.war-battle-details-grid > div, .war-battle-demobilization,
+.parameter-group, .config-parameter-section, .scenario-editor,
+.scenario-list__item, .checkbox-row, .country-note-panel,
+.admin-user-editor, .admin-snapshot-status__stats > div,
+.details-loading__status, .details-loading__card,
+.day-assumptions, .detail-toolbar__meta, .war-capacity-notice {
+  position: relative;
+  isolation: isolate;
+}
+
+/* Le treemap positionne chaque tuile en absolu à partir des coordonnées squarify.
+   Ne pas appliquer position:relative ici : cela les remettrait dans le flux normal
+   et les coordonnées left/top en pourcentage créeraient de grands espaces vides. */
+.world-resource-tile {
+  position: absolute;
+  isolation: isolate;
+}
+
+.panel::after, .stat-card::after, .auth-card::after,
+.detail-stat::after, .history-stat::after, .history-chart::after, .history-capture-detail::after,
+.raw-data-group::after, .economic-scenario-value::after, .admin-user-row::after,
+.admin-usage-card::after, .admin-quota-notes::after, .admin-usage-month::after,
+.anathas-snapshot-summary > div::after, .world-treemap::after,
+.world-toggle::after, .war-score-card::after, .war-battalion-editor::after, .war-battle-card::after,
+.war-battalion-detail-card::after, .war-battle-powers > div::after,
+.war-battle-details-grid > div::after, .war-battle-demobilization::after,
+.parameter-group::after, .config-parameter-section::after, .scenario-editor::after,
+.scenario-list__item::after, .checkbox-row::after, .country-note-panel::after,
+.admin-user-editor::after, .admin-snapshot-status__stats > div::after,
+.details-loading__status::after, .details-loading__card::after,
+.day-assumptions::after, .detail-toolbar__meta::after, .war-capacity-notice::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 2px;
+  border-radius: inherit;
+  background: linear-gradient(132deg,
+    rgba(255, 69, 203, .78) 0%,
+    rgba(156, 98, 255, .54) 48%,
+    rgba(0, 160, 206, .72) 100%);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: .68;
+}
+.war-capacity-notice::after { opacity: .44; }
+/* Les fieldsets ont une géométrie explicite pour recevoir le contour dégradé. */
+.config-page .parameter-group { border-radius: 10px; }
+
+/* Autres sous-encadrés utilisés dans les historiques et les pages Monde/Guerre. */
+.war-battle-card__result, .war-battle-card__more, .war-battle-side-column,
+.war-finish-notice, .history-run, .history-capture-heading,
+.world-alliance-path, .world-ranking-card, .world-peace-result,
+.world-war-history, .world-movement-card {
+  position: relative;
+  isolation: isolate;
+}
+.war-battle-card__result::after, .war-battle-card__more::after, .war-battle-side-column::after,
+.war-finish-notice::after, .history-run::after, .history-capture-heading::after,
+.world-alliance-path::after, .world-ranking-card::after, .world-peace-result::after,
+.world-war-history::after, .world-movement-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 2px;
+  border-radius: inherit;
+  background: linear-gradient(132deg, rgba(255,69,203,.72), rgba(156,98,255,.48) 48%, rgba(0,160,206,.68));
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: .58;
+}
+
+/* v4.3.39 — lisibilité des micro-libellés et cadres homogènes. */
+.page-content small { font-size: max(.78rem, .92em); }
+.nav-beta,
+.war-blazon-summary small,
+.war-tie-badge,
+.war-vs,
+.war-battalion-detail-card__header span,
+.war-battalion-detail-card__stats small,
+.world-ranking-kind,
+.world-peace-result small,
+.world-war-source,
+.happiness-flag,
+.world-alliance-event,
+.world-movement-classification,
+.world-treemap-legend,
+.world-tile-value { font-size: .76rem; }
+.world-tile-delta { font-size: .70rem; }
+@media (max-width: 700px) {
+  .world-ranking-kind,
+  .world-tile-value,
+  .world-war-source,
+  .world-alliance-event { font-size: .74rem; }
+  .world-tile-delta { font-size: .68rem; }
+}
+
+/* Contours dégradés sur les autres encadrés fonctionnels, y compris les sous-cartes. */
+.confirm-dialog,
+.turn-badge--select,
+.notice,
+.world-filter-row,
+.world-controls,
+.war-list__item,
+.war-battle-powers,
+.war-battle-details-grid,
+.anathas-json,
+.player-table {
+  position: relative;
+  isolation: isolate;
+}
+.confirm-dialog::after,
+.turn-badge--select::after,
+.notice::after,
+.world-filter-row::after,
+.world-controls::after,
+.war-list__item::after,
+.war-battle-powers::after,
+.war-battle-details-grid::after,
+.anathas-json::after,
+.player-table::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 2px;
+  border-radius: inherit;
+  background: linear-gradient(132deg, rgba(255,69,203,.72), rgba(156,98,255,.48) 48%, rgba(0,160,206,.68));
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: .58;
+}
+
+/* Petits libellés secondaires : légère hausse sans modifier la hiérarchie. */
+.eyebrow,
+.role-tag,
+.scenario-default,
+.history-run__date,
+.detail-toolbar__meta span,
+.detail-stat span,
+.raw-data-item dt,
+.nav-count { font-size: .78rem; }
+.world-tile-value { font-size: .76rem; }
+.world-tile-delta { font-size: .70rem; }
+
+
+/* v4.3.40 — contours plus visibles et suppression des cadres de regroupement redondants. */
+/* Les cartes enfants portent leur propre contour : les conteneurs de mise en page restent neutres. */
+.war-battle-card__result::after,
+.war-battle-card__more::after,
+.war-battle-powers::after,
+.war-battle-details-grid::after,
+.config-parameter-section::after,
+.world-war-history::after,
+.history-capture-heading::after,
+.world-alliance-path::after,
+.world-filter-row::after,
+.world-controls::after,
+.player-table::after {
+  display: none;
+}
+
+/* La section de configuration ne double plus les contours de ses fieldsets internes. */
+.config-page .config-parameter-section {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Dans Guerre, seules les cartes des deux camps et les trois indicateurs gardent leur contour. */
+.war-battle-card__result {
+  padding: 12px 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.war-battle-powers {
+  padding-inline: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.war-battle-details-grid {
+  background: transparent;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 0;
+  box-shadow: none;
+}
+.war-battle-card__more {
+  background: transparent;
+  border: 0;
+  border-top: 1px solid rgba(104, 28, 76, .42);
+  border-radius: 0;
+  box-shadow: none;
+}
+.world-war-history {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+@media (max-width: 760px) {
+  .war-battle-card__result { padding: 9px 0; }
+}
+
+
+/* v4.3.41 — alignement des champs, cases des piliers et cadres des paramètres Détails. */
+/* Les colonnes de Config utilisent toutes le même axe gauche et occupent leur cellule. */
+.config-page > .page-panel > .form-grid {
+  width: 100%;
+  margin: 0;
+  padding-inline: var(--content-gutter);
+  align-items: start;
+  justify-items: stretch;
+}
+.config-page .form-grid > .form-field,
+.config-page .form-grid > label.form-field {
+  width: 100%;
+  min-width: 0;
+  align-self: stretch;
+  justify-self: stretch;
+  text-align: left;
+}
+.config-page .parameter-group .form-grid,
+.config-page .config-parameter-section .form-grid,
+.config-page .scenario-editor > .form-grid {
+  width: 100%;
+  margin-inline: 0;
+  justify-items: stretch;
+  align-items: start;
+}
+.config-page .config-parameter-section,
+.config-page .parameter-group,
+.config-page .scenario-editor {
+  text-align: left;
+}
+
+/* Les labels internes des cases restent horizontaux, avec un espacement constant. */
+.checkbox-row > label.form-field--checkbox {
+  display: inline-flex;
+  flex: 0 1 auto;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: .65rem;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.checkbox-row > label.form-field--checkbox > input[type='checkbox'] {
+  flex: 0 0 19px;
+  margin: 0;
+}
+.checkbox-row > label.form-field--checkbox > span {
+  display: inline-block;
+  min-width: 0;
+  margin: 0;
+}
+
+/* Dans Détails, chaque groupe de paramètres est une vraie carte encadrée. */
+.day-assumptions .assumption-section {
+  min-width: 0;
+  padding-inline: var(--content-gutter);
+}
+.day-assumptions fieldset.parameter-group {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  margin: 12px 0 16px;
+  padding: 15px 14px 17px;
+  border: 1px solid rgba(112, 31, 82, .58);
+  border-radius: 11px;
+  background: linear-gradient(145deg, rgba(48, 6, 32, .14), rgba(0, 0, 0, .96) 58%);
+}
+.day-assumptions fieldset.parameter-group > legend {
+  margin-left: 7px;
+  padding: 0 9px;
+  color: #f0cce6;
+  background: #000;
+  line-height: 1.45;
+}
+.day-assumptions fieldset.parameter-group > .field-note {
+  margin: 10px 0 2px;
+  padding-inline: 0;
+}
+.day-assumptions fieldset.parameter-group .form-grid {
+  width: 100%;
+  margin: 0;
+  padding: 10px 0 0;
+  align-items: start;
+  justify-items: stretch;
+}
+.day-assumptions .checkbox-row {
+  justify-content: flex-start;
+  gap: .65rem;
+  padding: 10px 12px;
+}
+@media (max-width: 700px) {
+  .config-page > .page-panel > .form-grid {
+    padding-inline: var(--content-gutter-mobile);
+  }
+  .day-assumptions .assumption-section {
+    padding-inline: var(--content-gutter-mobile);
+  }
+  .day-assumptions fieldset.parameter-group {
+    padding: 12px 10px 14px;
+  }
+  .day-assumptions fieldset.parameter-group > legend {
+    margin-left: 0;
+  }
+}
+
+
+/* v4.3.46 — structure commune des sections de paramètres de Config et Détails. */
+.settings-section {
+  min-width: 0;
+  margin: 16px var(--content-gutter) 20px;
+  padding: 0;
+  text-align: left;
+}
+.settings-section__title {
+  margin: 0 0 12px;
+  padding: 0;
+  color: #ff9de5;
+  font-family: var(--font-heading);
+  font-size: .98rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.settings-section__note {
+  margin: 0 0 14px;
+  padding: 0;
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+.settings-section > .parameter-group {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 15px 14px 17px;
+}
+.settings-section > .parameter-group:last-child { margin-bottom: 0; }
+.settings-section > .parameter-group > legend {
+  margin-left: 7px;
+  padding: 0 9px;
+  background: #000;
+  line-height: 1.45;
+}
+.settings-section > .parameter-group .form-grid {
+  width: 100%;
+  margin: 0;
+  padding: 10px 0 0;
+  align-items: start;
+  justify-items: stretch;
+}
+.settings-section > .parameter-group > .field-note {
+  margin: 10px 0 2px;
+  padding: 0;
+}
+.config-page .settings-section {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.config-page .settings-section > .parameter-group { margin-inline: 0; }
+.config-page .settings-section .config-zone-summary { margin-top: 12px; }
+.config-page .config-economy-population { margin-block: 0; }
+.day-assumptions .settings-section {
+  margin: 16px 0 20px;
+  padding-inline: var(--content-gutter);
+}
+.day-assumptions .settings-section > .parameter-group { margin-inline: 0; }
+.day-assumptions .settings-section__title { margin-top: 0; }
+.day-assumptions .settings-section__note { margin-bottom: 14px; }
+@media (max-width: 700px) {
+  .settings-section { margin-block: 14px 18px; }
+  .config-page .settings-section { margin-inline: var(--content-gutter-mobile); }
+  .settings-section > .parameter-group { padding: 12px 10px 14px; }
+  .settings-section > .parameter-group > legend { margin-left: 0; }
+  .day-assumptions .settings-section { padding-inline: var(--content-gutter-mobile); }
+}
+
+/* v4.3.46 — les sections de Config et Détails partagent les mêmes marges et groupes. */
+.config-page .settings-section {
+  margin: 16px var(--content-gutter) 20px;
+  padding: 0;
+  border: 0;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.config-page .settings-section > .parameter-group {
+  margin: 0 0 14px;
+}
+.config-page .settings-section > .parameter-group:last-child { margin-bottom: 0; }
+.config-page .settings-section > .parameter-group > .field-note {
+  margin: 10px 0 2px;
+  padding: 0;
+}
+.day-assumptions .settings-section > .parameter-group {
+  margin: 0 0 14px;
+}
+.day-assumptions .settings-section > .parameter-group:last-child { margin-bottom: 0; }
+.day-assumptions .settings-section > .parameter-group > .field-note {
+  margin: 10px 0 2px;
+  padding: 0;
+}
+@media (max-width: 700px) {
+  .config-page .settings-section {
+    margin-inline: var(--content-gutter-mobile);
+  }
+}

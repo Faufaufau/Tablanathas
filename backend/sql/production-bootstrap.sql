@@ -123,8 +123,8 @@ CREATE OR REPLACE VIEW public.v_player_dashboard AS
             (((((s.research_points - (20)::numeric) * (5)::numeric) + (s.agriculture_tech * (10)::numeric)) + (s.industry_tech * (20)::numeric)) + (s.commerce_tech * (30)::numeric)) AS total_tech_points,
             ((5000000)::numeric + ((s.gmh_multiplier * (prm.habitable_zones)::numeric) * (18000000)::numeric)) AS population_floor,
             (0.5 + ((prm.agricultural_zones)::numeric * 0.8)) AS agriculture_revenue_multiplier,
-            LEAST((((2)::numeric * s.education_secondary_pct) / (100)::numeric), 1.2) AS industry_revenue_multiplier,
-            LEAST((((5)::numeric * s.education_higher_pct) / (100)::numeric), 1.75) AS commerce_revenue_multiplier,
+            0.10::numeric AS industry_revenue_multiplier,
+            0.10::numeric AS commerce_revenue_multiplier,
             round(((power(GREATEST(s.research_points, (0)::numeric), (4)::numeric) * power(GREATEST((((s.agriculture_tech * (10)::numeric) + (s.industry_tech * (20)::numeric)) + (s.commerce_tech * (30)::numeric)), (0)::numeric), 0.11)) / ('195000000'::bigint)::numeric), 9) AS research_budget_estimate_billion
            FROM (((public.player_turn_state s
              JOIN public.players p ON ((p.player_id = s.player_id)))
@@ -1737,7 +1737,7 @@ ALTER TABLE public.user_scenario_economic_parameters
 
 -- Reprise proportionnelle des réglages déjà personnalisés :
 -- Agro-industrie : normalisation des parts agriculture / industrie.
--- Guerre : normalisation des parts industrie / commerce selon les anciens coefficients.
+-- Industrie commerciale : normalisation des parts industrie / commerce selon les anciens coefficients.
 -- Les anciennes colonnes de calcul composite restent conservées à titre historique.
 -- Le troisième poste du scénario personnalisé absorbe le résidu d'arrondi à 0,01 point.
 WITH raw AS (
@@ -1825,7 +1825,7 @@ COMMENT ON COLUMN public.user_scenario_economic_parameters.mixed_agriculture_ind
 COMMENT ON COLUMN public.user_scenario_economic_parameters.mixed_commerce_industry_industry_population_pct IS
   'Colonne historique dépréciée, conservée uniquement pour compatibilité ; non utilisée par le modèle économique actif.';
 COMMENT ON COLUMN public.user_scenario_economic_parameters.military_industry_population_pct IS
-  'Part affichée de population affectée à l industrie dans le scénario Guerre avant coefficient militarisé.';
+  'Part affichée de population affectée à l industrie dans le scénario Industrie commerciale avant coefficient militarisé.';
 COMMENT ON COLUMN public.user_scenario_economic_parameters.population_allocation_model_version IS
   'Version du modèle d allocation par scénario; 1 indique que les anciens paramètres ont été migrés vers des pourcentages propres à chaque scénario.';
 
@@ -2262,4 +2262,900 @@ INSERT INTO public.schema_migrations(migration_id)
 VALUES ('013_world_analytics_user_activity_notes')
 ON CONFLICT (migration_id) DO NOTHING;
 
+-- ===== 014_education_pillars =====
+-- Bonus économiques persistants par pays, utilisant les piliers d'éducation.
+ALTER TABLE public.user_scenario_player_settings
+  ADD COLUMN IF NOT EXISTS industry_pillar_bonus_i_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS industry_pillar_bonus_ii_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS industry_pillar_bonus_iii_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS commerce_pillar_bonus_i_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS commerce_pillar_bonus_ii_count integer NOT NULL DEFAULT 0;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.user_scenario_player_settings'::regclass
+      AND conname = 'chk_usps_industry_pillar_bonuses_nonnegative'
+  ) THEN
+    ALTER TABLE public.user_scenario_player_settings
+      ADD CONSTRAINT chk_usps_industry_pillar_bonuses_nonnegative CHECK (
+        industry_pillar_bonus_i_count >= 0
+        AND industry_pillar_bonus_ii_count >= 0
+        AND industry_pillar_bonus_iii_count >= 0
+      );
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.user_scenario_player_settings'::regclass
+      AND conname = 'chk_usps_commerce_pillar_bonuses_nonnegative'
+  ) THEN
+    ALTER TABLE public.user_scenario_player_settings
+      ADD CONSTRAINT chk_usps_commerce_pillar_bonuses_nonnegative CHECK (
+        commerce_pillar_bonus_i_count >= 0
+        AND commerce_pillar_bonus_ii_count >= 0
+      );
+  END IF;
+END $$;
+
+COMMENT ON COLUMN public.user_scenario_player_settings.industry_pillar_bonus_i_count IS
+  'Nombre de bonus Industrie I sélectionnés ; chacun consomme 1 pilier secondaire et ajoute 30 points de pourcentage au multiplicateur éducation industrie.';
+COMMENT ON COLUMN public.user_scenario_player_settings.industry_pillar_bonus_ii_count IS
+  'Nombre de bonus Industrie II sélectionnés ; chacun consomme 2 piliers secondaires et ajoute 60 points de pourcentage au multiplicateur éducation industrie.';
+COMMENT ON COLUMN public.user_scenario_player_settings.industry_pillar_bonus_iii_count IS
+  'Nombre de bonus Industrie III sélectionnés ; chacun consomme 3 piliers secondaires et ajoute 90 points de pourcentage au multiplicateur éducation industrie.';
+COMMENT ON COLUMN public.user_scenario_player_settings.commerce_pillar_bonus_i_count IS
+  'Nombre de bonus Commerce I sélectionnés ; chacun consomme 1 pilier supérieur et ajoute 45 points de pourcentage au multiplicateur éducation commerce.';
+COMMENT ON COLUMN public.user_scenario_player_settings.commerce_pillar_bonus_ii_count IS
+  'Nombre de bonus Commerce II sélectionnés ; chacun consomme 2 piliers supérieurs et ajoute 90 points de pourcentage au multiplicateur éducation commerce.';
+
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('014_education_pillars')
+ON CONFLICT (migration_id) DO NOTHING;
+
+-- ===== 015_default_education_pillars =====
+-- Paramètres de bonus par défaut dans Config et indicateur d'override par pays.
+ALTER TABLE public.user_game_settings
+  ADD COLUMN IF NOT EXISTS default_industry_pillar_bonus_i_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS default_industry_pillar_bonus_ii_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS default_industry_pillar_bonus_iii_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS default_commerce_pillar_bonus_i_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS default_commerce_pillar_bonus_ii_count integer NOT NULL DEFAULT 0;
+
+ALTER TABLE public.user_scenario_player_settings
+  ADD COLUMN IF NOT EXISTS pillar_bonuses_customized boolean NOT NULL DEFAULT false;
+
+-- Préserve les bonus positifs déjà personnalisés avant l'introduction du choix
+-- explicite entre valeurs globales et réglages par pays.
+UPDATE public.user_scenario_player_settings
+SET pillar_bonuses_customized = true
+WHERE NOT pillar_bonuses_customized
+  AND (
+    COALESCE(industry_pillar_bonus_i_count, 0) > 0
+    OR COALESCE(industry_pillar_bonus_ii_count, 0) > 0
+    OR COALESCE(industry_pillar_bonus_iii_count, 0) > 0
+    OR COALESCE(commerce_pillar_bonus_i_count, 0) > 0
+    OR COALESCE(commerce_pillar_bonus_ii_count, 0) > 0
+  );
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.user_game_settings'::regclass AND conname = 'chk_ugs_default_industry_pillars') THEN
+    ALTER TABLE public.user_game_settings ADD CONSTRAINT chk_ugs_default_industry_pillars CHECK (
+      default_industry_pillar_bonus_i_count >= 0
+      AND default_industry_pillar_bonus_ii_count >= 0
+      AND default_industry_pillar_bonus_iii_count >= 0
+      AND default_industry_pillar_bonus_i_count + 2 * default_industry_pillar_bonus_ii_count
+        + 3 * default_industry_pillar_bonus_iii_count <= 7
+    );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.user_game_settings'::regclass AND conname = 'chk_ugs_default_commerce_pillars') THEN
+    ALTER TABLE public.user_game_settings ADD CONSTRAINT chk_ugs_default_commerce_pillars CHECK (
+      default_commerce_pillar_bonus_i_count >= 0
+      AND default_commerce_pillar_bonus_ii_count >= 0
+      AND default_commerce_pillar_bonus_i_count + 2 * default_commerce_pillar_bonus_ii_count <= 9
+    );
+  END IF;
+END $$;
+
+COMMENT ON COLUMN public.user_scenario_player_settings.pillar_bonuses_customized IS
+  'TRUE lorsque les bonus de piliers sont personnalisés pour ce pays/scénario ; FALSE signifie que Config fournit les valeurs par défaut ajustées à la capacité du joueur.';
+
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('015_default_education_pillars')
+ON CONFLICT (migration_id) DO NOTHING;
+
+COMMIT;
+
+
+-- Tablanathas v4.3.27 — trigger bonheur, réglage personnel par partie.
+-- Migration additive et réexécutable : les valeurs existantes sont conservées.
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS public.schema_migrations (
+  migration_id text PRIMARY KEY,
+  applied_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.user_game_settings
+  ADD COLUMN IF NOT EXISTS happiness_trigger_enabled boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS happiness_trigger_threshold numeric(5,2) NOT NULL DEFAULT 80;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.user_game_settings'::regclass
+      AND conname = 'chk_ugs_happiness_trigger_threshold'
+  ) THEN
+    ALTER TABLE public.user_game_settings
+      ADD CONSTRAINT chk_ugs_happiness_trigger_threshold
+      CHECK (happiness_trigger_threshold >= 0 AND happiness_trigger_threshold <= 100);
+  END IF;
+END $$;
+
+COMMENT ON COLUMN public.user_game_settings.happiness_trigger_enabled IS
+  'Active ou désactive le signalement Bonheur faible pour les joueurs de cette partie.';
+COMMENT ON COLUMN public.user_game_settings.happiness_trigger_threshold IS
+  'Seuil de bonheur (0 à 100) en dessous duquel un joueur est signalé Bonheur faible.';
+
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('016_happiness_trigger')
+ON CONFLICT (migration_id) DO NOTHING;
+
+COMMIT;
+
+
+-- ===== 017_unique_education_pillar_bonus_selection =====
+-- Un seul exemplaire de chaque bonus ; les bonus distincts restent cumulables.
+BEGIN;
+UPDATE public.user_game_settings
+SET default_industry_pillar_bonus_i_count = CASE WHEN COALESCE(default_industry_pillar_bonus_i_count, 0) > 0 THEN 1 ELSE 0 END,
+    default_industry_pillar_bonus_ii_count = CASE WHEN COALESCE(default_industry_pillar_bonus_ii_count, 0) > 0 THEN 1 ELSE 0 END,
+    default_industry_pillar_bonus_iii_count = CASE WHEN COALESCE(default_industry_pillar_bonus_iii_count, 0) > 0 THEN 1 ELSE 0 END,
+    default_commerce_pillar_bonus_i_count = CASE WHEN COALESCE(default_commerce_pillar_bonus_i_count, 0) > 0 THEN 1 ELSE 0 END,
+    default_commerce_pillar_bonus_ii_count = CASE WHEN COALESCE(default_commerce_pillar_bonus_ii_count, 0) > 0 THEN 1 ELSE 0 END;
+
+UPDATE public.user_scenario_player_settings
+SET industry_pillar_bonus_i_count = CASE WHEN COALESCE(industry_pillar_bonus_i_count, 0) > 0 THEN 1 ELSE 0 END,
+    industry_pillar_bonus_ii_count = CASE WHEN COALESCE(industry_pillar_bonus_ii_count, 0) > 0 THEN 1 ELSE 0 END,
+    industry_pillar_bonus_iii_count = CASE WHEN COALESCE(industry_pillar_bonus_iii_count, 0) > 0 THEN 1 ELSE 0 END,
+    commerce_pillar_bonus_i_count = CASE WHEN COALESCE(commerce_pillar_bonus_i_count, 0) > 0 THEN 1 ELSE 0 END,
+    commerce_pillar_bonus_ii_count = CASE WHEN COALESCE(commerce_pillar_bonus_ii_count, 0) > 0 THEN 1 ELSE 0 END;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.user_game_settings'::regclass AND conname = 'chk_ugs_default_industry_pillars_single') THEN
+    ALTER TABLE public.user_game_settings ADD CONSTRAINT chk_ugs_default_industry_pillars_single CHECK (
+      default_industry_pillar_bonus_i_count IN (0, 1)
+      AND default_industry_pillar_bonus_ii_count IN (0, 1)
+      AND default_industry_pillar_bonus_iii_count IN (0, 1)
+    );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.user_game_settings'::regclass AND conname = 'chk_ugs_default_commerce_pillars_single') THEN
+    ALTER TABLE public.user_game_settings ADD CONSTRAINT chk_ugs_default_commerce_pillars_single CHECK (
+      default_commerce_pillar_bonus_i_count IN (0, 1)
+      AND default_commerce_pillar_bonus_ii_count IN (0, 1)
+    );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.user_scenario_player_settings'::regclass AND conname = 'chk_usps_industry_pillar_bonuses_single') THEN
+    ALTER TABLE public.user_scenario_player_settings ADD CONSTRAINT chk_usps_industry_pillar_bonuses_single CHECK (
+      industry_pillar_bonus_i_count IN (0, 1)
+      AND industry_pillar_bonus_ii_count IN (0, 1)
+      AND industry_pillar_bonus_iii_count IN (0, 1)
+    );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.user_scenario_player_settings'::regclass AND conname = 'chk_usps_commerce_pillar_bonuses_single') THEN
+    ALTER TABLE public.user_scenario_player_settings ADD CONSTRAINT chk_usps_commerce_pillar_bonuses_single CHECK (
+      commerce_pillar_bonus_i_count IN (0, 1)
+      AND commerce_pillar_bonus_ii_count IN (0, 1)
+    );
+  END IF;
+END $$;
+
+COMMENT ON COLUMN public.user_game_settings.default_industry_pillar_bonus_i_count IS 'Sélection du bonus Industrie I par défaut (0 ou 1) ; consomme 1 pilier secondaire.';
+COMMENT ON COLUMN public.user_game_settings.default_industry_pillar_bonus_ii_count IS 'Sélection du bonus Industrie II par défaut (0 ou 1) ; consomme 2 piliers secondaires.';
+COMMENT ON COLUMN public.user_game_settings.default_industry_pillar_bonus_iii_count IS 'Sélection du bonus Industrie III par défaut (0 ou 1) ; consomme 3 piliers secondaires.';
+COMMENT ON COLUMN public.user_game_settings.default_commerce_pillar_bonus_i_count IS 'Sélection du bonus Commerce I par défaut (0 ou 1) ; consomme 1 pilier supérieur.';
+COMMENT ON COLUMN public.user_game_settings.default_commerce_pillar_bonus_ii_count IS 'Sélection du bonus Commerce II par défaut (0 ou 1) ; consomme 2 piliers supérieurs.';
+COMMENT ON COLUMN public.user_scenario_player_settings.industry_pillar_bonus_i_count IS 'Sélection du bonus Industrie I (0 ou 1) ; consomme 1 pilier secondaire.';
+COMMENT ON COLUMN public.user_scenario_player_settings.industry_pillar_bonus_ii_count IS 'Sélection du bonus Industrie II (0 ou 1) ; consomme 2 piliers secondaires.';
+COMMENT ON COLUMN public.user_scenario_player_settings.industry_pillar_bonus_iii_count IS 'Sélection du bonus Industrie III (0 ou 1) ; consomme 3 piliers secondaires.';
+COMMENT ON COLUMN public.user_scenario_player_settings.commerce_pillar_bonus_i_count IS 'Sélection du bonus Commerce I (0 ou 1) ; consomme 1 pilier supérieur.';
+COMMENT ON COLUMN public.user_scenario_player_settings.commerce_pillar_bonus_ii_count IS 'Sélection du bonus Commerce II (0 ou 1) ; consomme 2 piliers supérieurs.';
+
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('017_unique_education_pillar_bonus_selection')
+ON CONFLICT (migration_id) DO NOTHING;
+
+COMMIT;
+
+-- ===== 018_default_all_pillars_and_ultimate_wonders =====
+-- Mêmes règles que la migration incrémentale v4.3.29 pour une base neuve.
+BEGIN;
+ALTER TABLE public.user_game_settings
+  ALTER COLUMN default_industry_pillar_bonus_i_count SET DEFAULT 1,
+  ALTER COLUMN default_industry_pillar_bonus_ii_count SET DEFAULT 1,
+  ALTER COLUMN default_industry_pillar_bonus_iii_count SET DEFAULT 1,
+  ALTER COLUMN default_commerce_pillar_bonus_i_count SET DEFAULT 1,
+  ALTER COLUMN default_commerce_pillar_bonus_ii_count SET DEFAULT 1;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE migration_id = '018_default_all_pillars_and_ultimate_wonders') THEN
+    UPDATE public.user_game_settings
+    SET default_industry_pillar_bonus_i_count = 1,
+        default_industry_pillar_bonus_ii_count = 1,
+        default_industry_pillar_bonus_iii_count = 1,
+        default_commerce_pillar_bonus_i_count = 1,
+        default_commerce_pillar_bonus_ii_count = 1
+    WHERE COALESCE(default_industry_pillar_bonus_i_count, 0) = 0
+      AND COALESCE(default_industry_pillar_bonus_ii_count, 0) = 0
+      AND COALESCE(default_industry_pillar_bonus_iii_count, 0) = 0
+      AND COALESCE(default_commerce_pillar_bonus_i_count, 0) = 0
+      AND COALESCE(default_commerce_pillar_bonus_ii_count, 0) = 0;
+    UPDATE public.player_turn_state
+    SET gms_multiplier = CASE WHEN LOWER(BTRIM(COALESCE(wonder_type, ''))) = 'x#' THEN 0.6 ELSE 1 END,
+        science_wonder_multiplier = CASE WHEN LOWER(BTRIM(COALESCE(wonder_type, ''))) = 'x#' THEN 1.15 ELSE 1 END,
+        gmh_multiplier = CASE WHEN LOWER(BTRIM(COALESCE(wonder_type, ''))) = 'h#' THEN 1.5 ELSE 1 END,
+        economic_wonder_multiplier = CASE WHEN LOWER(BTRIM(COALESCE(wonder_type, ''))) = 'e#' THEN 1.3 ELSE 1 END
+    WHERE LOWER(BTRIM(COALESCE(wonder_type, ''))) IN ('x#', 'e#', 'h#', 'c#', 'g#', 'd#');
+    UPDATE public.anathas_country_snapshots
+    SET gms_multiplier = CASE WHEN LOWER(BTRIM(COALESCE(wonder_type, ''))) = 'x#' THEN 0.6 ELSE 1 END,
+        science_wonder_multiplier = CASE WHEN LOWER(BTRIM(COALESCE(wonder_type, ''))) = 'x#' THEN 1.15 ELSE 1 END,
+        gmh_multiplier = CASE WHEN LOWER(BTRIM(COALESCE(wonder_type, ''))) = 'h#' THEN 1.5 ELSE 1 END,
+        economic_wonder_multiplier = CASE WHEN LOWER(BTRIM(COALESCE(wonder_type, ''))) = 'e#' THEN 1.3 ELSE 1 END
+    WHERE LOWER(BTRIM(COALESCE(wonder_type, ''))) IN ('x#', 'e#', 'h#', 'c#', 'g#', 'd#');
+  END IF;
+END $$;
+
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('018_default_all_pillars_and_ultimate_wonders')
+ON CONFLICT (migration_id) DO NOTHING;
+COMMIT;
+
+-- ===== 019_war_simulator =====
+-- Même schéma que backend/sql/019_war_simulator.sql pour les bases neuves.
+BEGIN;
+CREATE TABLE IF NOT EXISTS public.user_wars (
+  war_id bigserial PRIMARY KEY,
+  user_id bigint NOT NULL REFERENCES public.app_users(user_id) ON DELETE CASCADE,
+  game_id bigint NOT NULL REFERENCES public.games(game_id) ON DELETE CASCADE,
+  war_name text NOT NULL CHECK (btrim(war_name) <> ''),
+  attacker_player_id bigint NOT NULL,
+  defender_player_id bigint NOT NULL,
+  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed')),
+  winner_side text CHECK (winner_side IS NULL OR winner_side IN ('attacker', 'defender')),
+  end_reason text CHECK (end_reason IS NULL OR end_reason IN ('score_gap', 'win_streak', 'battle_limit')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT user_wars_different_countries CHECK (attacker_player_id <> defender_player_id),
+  CONSTRAINT user_wars_attacker_membership_fkey FOREIGN KEY (game_id, attacker_player_id)
+    REFERENCES public.game_players(game_id, player_id) ON DELETE CASCADE,
+  CONSTRAINT user_wars_defender_membership_fkey FOREIGN KEY (game_id, defender_player_id)
+    REFERENCES public.game_players(game_id, player_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_user_wars_user_game_updated
+  ON public.user_wars(user_id, game_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_wars_attacker ON public.user_wars(game_id, attacker_player_id);
+CREATE INDEX IF NOT EXISTS idx_user_wars_defender ON public.user_wars(game_id, defender_player_id);
+CREATE TABLE IF NOT EXISTS public.user_war_battles (
+  battle_id bigserial PRIMARY KEY,
+  war_id bigint NOT NULL REFERENCES public.user_wars(war_id) ON DELETE CASCADE,
+  battle_number integer NOT NULL CHECK (battle_number BETWEEN 1 AND 8),
+  attacker_soldiers bigint NOT NULL CHECK (attacker_soldiers > 0),
+  attacker_attack integer NOT NULL DEFAULT 0 CHECK (attacker_attack >= 0),
+  attacker_defense integer NOT NULL DEFAULT 0 CHECK (attacker_defense >= 0),
+  attacker_conquest integer NOT NULL DEFAULT 0 CHECK (attacker_conquest >= 0),
+  attacker_protection integer NOT NULL DEFAULT 0 CHECK (attacker_protection >= 0),
+  attacker_elimination integer NOT NULL DEFAULT 0 CHECK (attacker_elimination >= 0),
+  attacker_survival integer NOT NULL DEFAULT 0 CHECK (attacker_survival >= 0),
+  defender_soldiers bigint NOT NULL CHECK (defender_soldiers > 0),
+  defender_attack integer NOT NULL DEFAULT 0 CHECK (defender_attack >= 0),
+  defender_defense integer NOT NULL DEFAULT 0 CHECK (defender_defense >= 0),
+  defender_conquest integer NOT NULL DEFAULT 0 CHECK (defender_conquest >= 0),
+  defender_protection integer NOT NULL DEFAULT 0 CHECK (defender_protection >= 0),
+  defender_elimination integer NOT NULL DEFAULT 0 CHECK (defender_elimination >= 0),
+  defender_survival integer NOT NULL DEFAULT 0 CHECK (defender_survival >= 0),
+  result_json jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT user_war_battles_war_number_unique UNIQUE (war_id, battle_number)
+);
+CREATE INDEX IF NOT EXISTS idx_user_war_battles_war_number
+  ON public.user_war_battles(war_id, battle_number);
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('019_war_simulator')
+ON CONFLICT (migration_id) DO NOTHING;
+COMMIT;
+
+-- ===== 020_war_zero_soldiers_editable_battles =====
+-- Le schéma neuf autorise également les bataillons sans soldat engagé.
+BEGIN;
+ALTER TABLE public.user_war_battles
+  DROP CONSTRAINT IF EXISTS user_war_battles_attacker_soldiers_check;
+ALTER TABLE public.user_war_battles
+  DROP CONSTRAINT IF EXISTS user_war_battles_defender_soldiers_check;
+ALTER TABLE public.user_war_battles
+  DROP CONSTRAINT IF EXISTS user_war_battles_attacker_soldiers_nonnegative_check;
+ALTER TABLE public.user_war_battles
+  DROP CONSTRAINT IF EXISTS user_war_battles_defender_soldiers_nonnegative_check;
+ALTER TABLE public.user_war_battles
+  ADD CONSTRAINT user_war_battles_attacker_soldiers_nonnegative_check CHECK (attacker_soldiers >= 0);
+ALTER TABLE public.user_war_battles
+  ADD CONSTRAINT user_war_battles_defender_soldiers_nonnegative_check CHECK (defender_soldiers >= 0);
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('020_war_zero_soldiers_editable_battles')
+ON CONFLICT (migration_id) DO NOTHING;
+COMMIT;
+
+-- Index de lecture rapide pour les fiches individuelles et l'annuaire Détails.
+CREATE INDEX IF NOT EXISTS idx_player_turn_state_player_game_turn_desc
+  ON public.player_turn_state (player_id, game_turn DESC)
+  INCLUDE (game_id, happiness);
+
+-- ===== 022_player_history_cache_queue =====
+-- Même schéma que backend/sql/022_player_history_cache_queue.sql pour les bases neuves.
+BEGIN;
+CREATE TABLE IF NOT EXISTS public.user_player_history_jobs (
+  user_id bigint NOT NULL REFERENCES public.app_users(user_id) ON DELETE CASCADE,
+  scenario_id bigint NOT NULL REFERENCES public.user_scenarios(scenario_id) ON DELETE CASCADE,
+  game_id bigint NOT NULL REFERENCES public.games(game_id) ON DELETE CASCADE,
+  revision text NOT NULL,
+  priority smallint NOT NULL DEFAULT 10 CHECK (priority BETWEEN 0 AND 100),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
+  attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+  available_at timestamptz NOT NULL DEFAULT now(),
+  locked_at timestamptz,
+  completed_at timestamptz,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, scenario_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_player_history_jobs_pending
+  ON public.user_player_history_jobs(priority ASC, available_at ASC, created_at ASC)
+  WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_user_player_history_jobs_status
+  ON public.user_player_history_jobs(status, updated_at DESC);
+CREATE TABLE IF NOT EXISTS public.user_player_history_cache (
+  user_id bigint NOT NULL REFERENCES public.app_users(user_id) ON DELETE CASCADE,
+  scenario_id bigint NOT NULL REFERENCES public.user_scenarios(scenario_id) ON DELETE CASCADE,
+  game_id bigint NOT NULL REFERENCES public.games(game_id) ON DELETE CASCADE,
+  player_id bigint NOT NULL REFERENCES public.players(player_id) ON DELETE CASCADE,
+  revision text NOT NULL,
+  points jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(points) = 'array'),
+  computed_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, scenario_id, game_id, player_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_player_history_cache_revision
+  ON public.user_player_history_cache(user_id, scenario_id, revision);
+CREATE INDEX IF NOT EXISTS idx_player_turn_state_game_captured_at
+  ON public.player_turn_state(game_id, captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_anathas_country_snapshots_captured_at
+  ON public.anathas_country_snapshots(captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_scenario_player_settings_revision
+  ON public.user_scenario_player_settings(scenario_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_game_player_parameters_revision
+  ON public.game_player_parameters(game_id, updated_at DESC);
+COMMENT ON TABLE public.user_player_history_jobs IS
+  'File persistante de pré-calcul des historiques. Une tâche par scénario et utilisateur ; priorité 0 = ouverture Détails, 10 = préchauffage.';
+COMMENT ON TABLE public.user_player_history_cache IS
+  'Séries historiques déjà calculées, privées par utilisateur et scénario, versionnées par empreinte des sources.';
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('022_player_history_cache_queue') ON CONFLICT (migration_id) DO NOTHING;
+
+-- ===== 023_player_history_source_revisions =====
+-- Tablanathas v4.3.47 — invalidation O(1) du cache d'historiques.
+-- À exécuter après 022_player_history_cache_queue.sql.
+-- Les écritures sources incrémentent des compteurs de révision ciblés :
+-- le contrôle du cache ne parcourt plus les tables de snapshots et d'états à chaque lecture.
+
+CREATE TABLE IF NOT EXISTS public.player_history_game_revisions (
+  game_id bigint PRIMARY KEY REFERENCES public.games(game_id) ON DELETE CASCADE,
+  revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.user_player_history_revisions (
+  user_id bigint NOT NULL REFERENCES public.app_users(user_id) ON DELETE CASCADE,
+  scenario_id bigint PRIMARY KEY REFERENCES public.user_scenarios(scenario_id) ON DELETE CASCADE,
+  game_id bigint NOT NULL REFERENCES public.games(game_id) ON DELETE CASCADE,
+  revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.user_player_history_jobs
+  ADD COLUMN IF NOT EXISTS last_processed_game_turn integer;
+
+INSERT INTO public.player_history_game_revisions (game_id)
+SELECT game_id FROM public.games
+ON CONFLICT (game_id) DO NOTHING;
+
+INSERT INTO public.user_player_history_revisions (user_id, scenario_id, game_id)
+SELECT user_id, scenario_id, game_id FROM public.user_scenarios
+ON CONFLICT (scenario_id) DO UPDATE
+SET user_id = EXCLUDED.user_id,
+    game_id = EXCLUDED.game_id;
+
+-- Ces index avaient servi au calcul d'empreinte par MAX/COUNT. Les compteurs
+-- de révision les remplacent et évitent leur coût d'entretien à chaque capture.
+DROP INDEX IF EXISTS public.idx_player_turn_state_game_captured_at;
+DROP INDEX IF EXISTS public.idx_anathas_country_snapshots_captured_at;
+DROP INDEX IF EXISTS public.idx_user_scenario_player_settings_revision;
+DROP INDEX IF EXISTS public.idx_game_player_parameters_revision;
+
+CREATE OR REPLACE FUNCTION public.ensure_player_history_game_revision()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  INSERT INTO public.player_history_game_revisions (game_id)
+  VALUES (NEW.game_id)
+  ON CONFLICT (game_id) DO NOTHING;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_player_history_game_revision_init ON public.games;
+CREATE TRIGGER trg_player_history_game_revision_init
+AFTER INSERT ON public.games
+FOR EACH ROW EXECUTE FUNCTION public.ensure_player_history_game_revision();
+
+CREATE OR REPLACE FUNCTION public.ensure_user_player_history_revision()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  INSERT INTO public.user_player_history_revisions (user_id, scenario_id, game_id)
+  VALUES (NEW.user_id, NEW.scenario_id, NEW.game_id)
+  ON CONFLICT (scenario_id) DO UPDATE
+  SET user_id = EXCLUDED.user_id,
+      game_id = EXCLUDED.game_id;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_player_history_scenario_revision_init ON public.user_scenarios;
+CREATE TRIGGER trg_player_history_scenario_revision_init
+AFTER INSERT ON public.user_scenarios
+FOR EACH ROW EXECUTE FUNCTION public.ensure_user_player_history_revision();
+
+CREATE OR REPLACE FUNCTION public.bump_player_history_scenario_revision()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  affected_scenario_id bigint;
+  affected_user_id bigint;
+  affected_game_id bigint;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    affected_scenario_id := OLD.scenario_id;
+  ELSE
+    affected_scenario_id := NEW.scenario_id;
+  END IF;
+
+  SELECT s.user_id, s.game_id
+    INTO affected_user_id, affected_game_id
+  FROM public.user_scenarios s
+  WHERE s.scenario_id = affected_scenario_id;
+
+  IF FOUND THEN
+    INSERT INTO public.user_player_history_revisions (user_id, scenario_id, game_id)
+    VALUES (affected_user_id, affected_scenario_id, affected_game_id)
+    ON CONFLICT (scenario_id) DO UPDATE
+    SET revision = public.user_player_history_revisions.revision + 1,
+        user_id = EXCLUDED.user_id,
+        game_id = EXCLUDED.game_id,
+        updated_at = now();
+  END IF;
+
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_player_history_revision_economic_parameters ON public.user_scenario_economic_parameters;
+CREATE TRIGGER trg_player_history_revision_economic_parameters
+AFTER INSERT OR UPDATE OR DELETE ON public.user_scenario_economic_parameters
+FOR EACH ROW EXECUTE FUNCTION public.bump_player_history_scenario_revision();
+
+DROP TRIGGER IF EXISTS trg_player_history_revision_player_settings ON public.user_scenario_player_settings;
+CREATE TRIGGER trg_player_history_revision_player_settings
+AFTER INSERT OR UPDATE OR DELETE ON public.user_scenario_player_settings
+FOR EACH ROW EXECUTE FUNCTION public.bump_player_history_scenario_revision();
+
+CREATE OR REPLACE FUNCTION public.bump_player_history_revisions_for_user_game()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  affected_user_id bigint;
+  affected_game_id bigint;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    affected_user_id := OLD.user_id;
+    affected_game_id := OLD.game_id;
+  ELSE
+    affected_user_id := NEW.user_id;
+    affected_game_id := NEW.game_id;
+  END IF;
+
+  UPDATE public.user_player_history_revisions
+  SET revision = revision + 1,
+      updated_at = now()
+  WHERE user_id = affected_user_id AND game_id = affected_game_id;
+
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_player_history_revision_user_game_settings ON public.user_game_settings;
+CREATE TRIGGER trg_player_history_revision_user_game_settings
+AFTER INSERT OR UPDATE OR DELETE ON public.user_game_settings
+FOR EACH ROW EXECUTE FUNCTION public.bump_player_history_revisions_for_user_game();
+
+CREATE OR REPLACE FUNCTION public.bump_player_history_game_revision_for_row()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  affected_game_id bigint;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    affected_game_id := OLD.game_id;
+  ELSE
+    affected_game_id := NEW.game_id;
+  END IF;
+
+  INSERT INTO public.player_history_game_revisions (game_id)
+  VALUES (affected_game_id)
+  ON CONFLICT (game_id) DO UPDATE
+  SET revision = public.player_history_game_revisions.revision + 1,
+      updated_at = now();
+
+  RETURN NULL;
+END;
+$$;
+
+-- Les changements manuels de paramètres sont rares : un seul compteur de jeu est touché.
+DROP TRIGGER IF EXISTS trg_player_history_revision_game_player_parameters ON public.game_player_parameters;
+CREATE TRIGGER trg_player_history_revision_game_player_parameters
+AFTER INSERT OR UPDATE OR DELETE ON public.game_player_parameters
+FOR EACH ROW EXECUTE FUNCTION public.bump_player_history_game_revision_for_row();
+
+DROP TRIGGER IF EXISTS trg_player_history_revision_game_players ON public.game_players;
+CREATE TRIGGER trg_player_history_revision_game_players
+AFTER INSERT OR UPDATE OR DELETE ON public.game_players
+FOR EACH ROW EXECUTE FUNCTION public.bump_player_history_game_revision_for_row();
+
+DROP TRIGGER IF EXISTS trg_player_history_revision_player_turn_delete ON public.player_turn_state;
+CREATE TRIGGER trg_player_history_revision_player_turn_delete
+AFTER DELETE ON public.player_turn_state
+FOR EACH ROW EXECUTE FUNCTION public.bump_player_history_game_revision_for_row();
+
+CREATE OR REPLACE FUNCTION public.bump_all_player_history_game_revisions()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  UPDATE public.player_history_game_revisions
+  SET revision = revision + 1,
+      updated_at = now();
+  RETURN NULL;
+END;
+$$;
+
+-- Un renommage ou une suppression de joueur peut affecter plusieurs parties.
+DROP TRIGGER IF EXISTS trg_player_history_revision_players ON public.players;
+CREATE TRIGGER trg_player_history_revision_players
+AFTER UPDATE OR DELETE ON public.players
+FOR EACH STATEMENT EXECUTE FUNCTION public.bump_all_player_history_game_revisions();
+
+-- Les lignes de player_turn_state et les membres d'une capture sont validés
+-- dans la même transaction que le passage de la snapshot à completed. Un seul
+-- incrément est donc effectué à la fin de chaque capture complète.
+CREATE OR REPLACE FUNCTION public.bump_player_history_revision_on_snapshot_completion()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  affected_game_id bigint;
+  should_bump boolean := false;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    should_bump := NEW.status = 'completed';
+  ELSE
+    should_bump := NEW.status = 'completed' AND OLD.status IS DISTINCT FROM NEW.status;
+  END IF;
+
+  IF should_bump THEN
+    SELECT game_id INTO affected_game_id
+    FROM public.anathas_game_state
+    WHERE singleton = true;
+
+    IF affected_game_id IS NULL THEN
+      UPDATE public.player_history_game_revisions
+      SET revision = revision + 1, updated_at = now();
+    ELSE
+      INSERT INTO public.player_history_game_revisions (game_id)
+      VALUES (affected_game_id)
+      ON CONFLICT (game_id) DO UPDATE
+      SET revision = public.player_history_game_revisions.revision + 1,
+          updated_at = now();
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_player_history_revision_snapshot_insert ON public.anathas_snapshot_runs;
+CREATE TRIGGER trg_player_history_revision_snapshot_insert
+AFTER INSERT ON public.anathas_snapshot_runs
+FOR EACH ROW EXECUTE FUNCTION public.bump_player_history_revision_on_snapshot_completion();
+
+DROP TRIGGER IF EXISTS trg_player_history_revision_snapshot_status ON public.anathas_snapshot_runs;
+CREATE TRIGGER trg_player_history_revision_snapshot_status
+AFTER UPDATE OF status ON public.anathas_snapshot_runs
+FOR EACH ROW EXECUTE FUNCTION public.bump_player_history_revision_on_snapshot_completion();
+
+-- Corrections manuelles ciblant les champs de secours consommés par les graphiques.
+-- Les écritures normales de capture sont déjà couvertes par snapshot_runs.status=completed.
+DROP TRIGGER IF EXISTS trg_player_history_revision_snapshot_values ON public.anathas_country_snapshots;
+CREATE TRIGGER trg_player_history_revision_snapshot_values
+AFTER UPDATE OF agriculture_tech, industry_tech, commerce_tech, happiness, land_size
+ON public.anathas_country_snapshots
+FOR EACH STATEMENT EXECUTE FUNCTION public.bump_all_player_history_game_revisions();
+
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('023_player_history_source_revisions')
+ON CONFLICT (migration_id) DO NOTHING;
+
+COMMIT;
+
+-- ===== 024_player_history_incremental_cache =====
+-- Tablanathas v4.3.47 — cache normalisé et calcul incrémental par tour.
+-- À exécuter après 022_player_history_cache_queue.sql et 023_player_history_source_revisions.sql.
+BEGIN;
+
+ALTER TABLE public.player_history_game_revisions
+  ADD COLUMN IF NOT EXISTS latest_completed_game_turn integer,
+  ADD COLUMN IF NOT EXISTS dirty_from_game_turn integer,
+  ADD COLUMN IF NOT EXISTS dirty_revision bigint NOT NULL DEFAULT 0;
+
+ALTER TABLE public.user_player_history_jobs
+  ADD COLUMN IF NOT EXISTS purge_from_game_turn integer,
+  ADD COLUMN IF NOT EXISTS purge_all_cache boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS target_dirty_revision bigint NOT NULL DEFAULT 0;
+
+-- Initialise le curseur d'historique depuis les tours déjà importés.
+UPDATE public.player_history_game_revisions revision
+SET latest_completed_game_turn = history.latest_game_turn
+FROM (
+  SELECT game_id, MAX(game_turn)::integer AS latest_game_turn
+  FROM public.player_turn_state
+  GROUP BY game_id
+) history
+WHERE revision.game_id = history.game_id
+  AND revision.latest_completed_game_turn IS NULL;
+
+UPDATE public.user_player_history_jobs job
+SET target_dirty_revision = COALESCE(revision.dirty_revision, 0)
+FROM public.user_scenarios scenario,
+     public.player_history_game_revisions revision
+WHERE scenario.scenario_id = job.scenario_id
+  AND revision.game_id = scenario.game_id
+  AND job.target_dirty_revision = 0;
+
+-- Le cache JSONB précédent réécrivait toute la série d'un joueur à chaque tour.
+-- On le normalise en une ligne par joueur et par tour pour rendre les ajouts O(1).
+CREATE TABLE IF NOT EXISTS public.user_player_history_cache_points (
+  user_id bigint NOT NULL REFERENCES public.app_users(user_id) ON DELETE CASCADE,
+  scenario_id bigint NOT NULL REFERENCES public.user_scenarios(scenario_id) ON DELETE CASCADE,
+  game_id bigint NOT NULL REFERENCES public.games(game_id) ON DELETE CASCADE,
+  player_id bigint NOT NULL REFERENCES public.players(player_id) ON DELETE CASCADE,
+  revision text NOT NULL,
+  game_turn integer NOT NULL CHECK (game_turn >= 0),
+  point jsonb NOT NULL CHECK (jsonb_typeof(point) = 'object'),
+  computed_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, scenario_id, game_id, player_id, revision, game_turn)
+);
+
+-- Les corrections historiques suppriment une plage à partir d'un tour précis.
+-- Cet index évite de parcourir toutes les lignes du scénario pour ce nettoyage.
+CREATE INDEX IF NOT EXISTS idx_player_history_cache_points_scenario_turn
+  ON public.user_player_history_cache_points(user_id, scenario_id, game_turn);
+
+DO $$
+BEGIN
+  IF to_regclass('public.user_player_history_cache') IS NOT NULL THEN
+    INSERT INTO public.user_player_history_cache_points (
+      user_id, scenario_id, game_id, player_id, revision, game_turn, point, computed_at
+    )
+    SELECT old_cache.user_id,
+           old_cache.scenario_id,
+           old_cache.game_id,
+           old_cache.player_id,
+           old_cache.revision,
+           (entry.point->>'game_turn')::integer,
+           entry.point,
+           old_cache.computed_at
+    FROM public.user_player_history_cache old_cache
+    CROSS JOIN LATERAL jsonb_array_elements(old_cache.points) AS entry(point)
+    WHERE NULLIF(entry.point->>'game_turn', '') IS NOT NULL
+    ON CONFLICT (user_id, scenario_id, game_id, player_id, revision, game_turn)
+    DO UPDATE SET point = EXCLUDED.point, computed_at = EXCLUDED.computed_at;
+
+    DROP TABLE public.user_player_history_cache;
+  END IF;
+END $$;
+
+-- Si une ancienne tâche était marquée completed sans curseur (migration intermédiaire),
+-- restaure le curseur depuis les points déjà présents afin de ne pas recalculer l'historique.
+UPDATE public.user_player_history_jobs job
+SET last_processed_game_turn = cached.latest_game_turn
+FROM (
+  SELECT user_id, scenario_id, game_id, MAX(game_turn)::integer AS latest_game_turn
+  FROM public.user_player_history_cache_points
+  GROUP BY user_id, scenario_id, game_id
+) cached
+WHERE job.user_id = cached.user_id
+  AND job.scenario_id = cached.scenario_id
+  AND job.game_id = cached.game_id
+  AND job.status = 'completed'
+  AND job.last_processed_game_turn IS NULL;
+
+-- Les captures normales ajoutent un nouveau tour sans invalider les tours précédents.
+-- Une seconde capture du même tour (start/end) ou une correction historique marque
+-- uniquement la portion à partir du premier tour modifié.
+CREATE OR REPLACE FUNCTION public.bump_player_history_revision_on_snapshot_completion()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  affected_game_id bigint;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'completed' THEN RETURN NEW; END IF;
+  ELSE
+    IF NEW.status <> 'completed' OR OLD.status IS NOT DISTINCT FROM NEW.status THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  SELECT game_id INTO affected_game_id
+  FROM public.anathas_game_state
+  WHERE singleton = true;
+
+  IF affected_game_id IS NULL OR NEW.game_turn IS NULL THEN
+    UPDATE public.player_history_game_revisions
+    SET revision = revision + 1,
+        dirty_from_game_turn = NULL,
+        updated_at = now();
+    RETURN NEW;
+  END IF;
+
+  INSERT INTO public.player_history_game_revisions (game_id, latest_completed_game_turn)
+  VALUES (affected_game_id, NEW.game_turn)
+  ON CONFLICT (game_id) DO UPDATE
+  SET dirty_from_game_turn = CASE
+        WHEN public.player_history_game_revisions.latest_completed_game_turn IS NOT NULL
+         AND EXCLUDED.latest_completed_game_turn <= public.player_history_game_revisions.latest_completed_game_turn
+        THEN LEAST(
+          COALESCE(public.player_history_game_revisions.dirty_from_game_turn, EXCLUDED.latest_completed_game_turn),
+          EXCLUDED.latest_completed_game_turn
+        )
+        ELSE public.player_history_game_revisions.dirty_from_game_turn
+      END,
+      dirty_revision = CASE
+        WHEN public.player_history_game_revisions.latest_completed_game_turn IS NOT NULL
+         AND EXCLUDED.latest_completed_game_turn <= public.player_history_game_revisions.latest_completed_game_turn
+        THEN public.player_history_game_revisions.dirty_revision + 1
+        ELSE public.player_history_game_revisions.dirty_revision
+      END,
+      latest_completed_game_turn = GREATEST(
+        COALESCE(public.player_history_game_revisions.latest_completed_game_turn, EXCLUDED.latest_completed_game_turn),
+        EXCLUDED.latest_completed_game_turn
+      ),
+      updated_at = now();
+
+  RETURN NEW;
+END;
+$$;
+
+-- Toute modification d'une source ancienne hors capture normale impose un rebuild complet.
+CREATE OR REPLACE FUNCTION public.bump_player_history_game_revision_for_row()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  affected_game_id bigint;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    affected_game_id := OLD.game_id;
+  ELSE
+    affected_game_id := NEW.game_id;
+  END IF;
+
+  INSERT INTO public.player_history_game_revisions (game_id)
+  VALUES (affected_game_id)
+  ON CONFLICT (game_id) DO UPDATE
+  SET revision = public.player_history_game_revisions.revision + 1,
+      dirty_from_game_turn = NULL,
+      updated_at = now();
+
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.bump_all_player_history_game_revisions()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  UPDATE public.player_history_game_revisions
+  SET revision = revision + 1,
+      dirty_from_game_turn = NULL,
+      updated_at = now();
+  RETURN NULL;
+END;
+$$;
+
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('024_player_history_incremental_cache')
+ON CONFLICT (migration_id) DO NOTHING;
+
+COMMIT;
+
+
+-- ===== 025_normalize_legacy_economic_scenario_labels =====
+-- Normalise aussi les historiques déjà en cache si le bootstrap est rejoué.
+BEGIN;
+WITH legacy_labels AS (
+  SELECT cache.ctid,
+         cache.point->>'economic_best_scenario' AS old_label,
+         CASE
+           WHEN cache.point->>'economic_best_scenario' ~* '^Guerre([[:space:]]*[(].*[)])?$'
+             THEN 'Industrie commerciale (Industrie + Commerce)'
+           WHEN cache.point->>'economic_best_scenario' ~* '^Complexe militaro-industriel$'
+             THEN 'Industrie commerciale (Industrie + Commerce)'
+           ELSE regexp_replace(
+                  cache.point->>'economic_best_scenario',
+                  '[[:space:]]*[+][[:space:]]*Complexe militaro-industriel',
+                  '',
+                  'gi'
+                )
+         END AS new_label
+  FROM public.user_player_history_cache_points cache
+  WHERE cache.point ? 'economic_best_scenario'
+    AND cache.point->>'economic_best_scenario' ~* 'Complexe militaro-industriel|^Guerre([[:space:]]*[(].*[)])?$'
+)
+UPDATE public.user_player_history_cache_points cache
+SET point = jsonb_set(cache.point, '{economic_best_scenario}', to_jsonb(legacy_labels.new_label), true),
+    computed_at = now()
+FROM legacy_labels
+WHERE cache.ctid = legacy_labels.ctid
+  AND legacy_labels.old_label IS DISTINCT FROM legacy_labels.new_label;
+
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('025_normalize_legacy_economic_scenario_labels')
+ON CONFLICT (migration_id) DO NOTHING;
+COMMIT;
+
+
+-- ===== 026_player_population_in_economy_override =====
+-- Surcharge par pays/scénario de la part de population active investie en économie.
+BEGIN;
+ALTER TABLE public.user_scenario_player_settings
+  ADD COLUMN IF NOT EXISTS population_in_economy_pct numeric(5,2);
+ALTER TABLE public.user_scenario_player_settings
+  DROP CONSTRAINT IF EXISTS chk_usps_population_in_economy_pct;
+ALTER TABLE public.user_scenario_player_settings
+  ADD CONSTRAINT chk_usps_population_in_economy_pct
+  CHECK (population_in_economy_pct IS NULL OR population_in_economy_pct BETWEEN 0 AND 100);
+COMMENT ON COLUMN public.user_scenario_player_settings.population_in_economy_pct IS
+  'Part locale de population active investie dans l’économie ; NULL signifie hériter du réglage global Config.';
+INSERT INTO public.schema_migrations(migration_id)
+VALUES ('026_player_population_in_economy_override')
+ON CONFLICT (migration_id) DO NOTHING;
 COMMIT;

@@ -25,6 +25,22 @@ const settingsSchema = z.object({
   default_reduced_holidays_enabled: z.boolean(),
   default_forest_exploitation_enabled: z.boolean(),
   default_industrial_zone_housing_enabled: z.boolean(),
+  default_industry_pillar_bonus_i_count: z.coerce.number().int().min(0).max(1),
+  default_industry_pillar_bonus_ii_count: z.coerce.number().int().min(0).max(1),
+  default_industry_pillar_bonus_iii_count: z.coerce.number().int().min(0).max(1),
+  default_commerce_pillar_bonus_i_count: z.coerce.number().int().min(0).max(1),
+  default_commerce_pillar_bonus_ii_count: z.coerce.number().int().min(0).max(1),
+  happiness_trigger_enabled: z.boolean(),
+  happiness_trigger_threshold: z.coerce.number().min(0).max(100),
+}).refine((settings) => settings.default_industry_pillar_bonus_i_count
+  + 2 * settings.default_industry_pillar_bonus_ii_count
+  + 3 * settings.default_industry_pillar_bonus_iii_count <= 7, {
+  message: "Les bonus industrie par défaut ne peuvent pas occuper plus de 7 piliers secondaires.",
+  path: ["default_industry_pillar_bonus_i_count"],
+}).refine((settings) => settings.default_commerce_pillar_bonus_i_count
+  + 2 * settings.default_commerce_pillar_bonus_ii_count <= 9, {
+  message: "Les bonus commerce par défaut ne peuvent pas occuper plus de 9 piliers supérieurs.",
+  path: ["default_commerce_pillar_bonus_i_count"],
 }).refine((settings) => settings.default_habitable_zones_pct
   + settings.default_agricultural_zones_pct
   + settings.default_industrial_zones_pct
@@ -52,7 +68,7 @@ const parametersSchema = z.object({
     path: ["mixed_agriculture_industry_agriculture_population_pct"],
   })
   .refine((p) => Math.abs(p.military_industry_population_pct + p.military_commerce_population_pct - 100) <= 0.00001, {
-    message: "Le scénario Guerre doit répartir exactement 100 % de la population investie en économie.",
+    message: "Le scénario Industrie commerciale doit répartir exactement 100 % de la population investie en économie.",
     path: ["military_industry_population_pct"],
   })
   .refine((p) => Math.abs(p.militarized_agro_industry_agriculture_population_pct

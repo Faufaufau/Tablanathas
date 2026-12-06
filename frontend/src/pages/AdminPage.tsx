@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Activity, Database, Pencil, ShieldCheck, Trash2, UserPlus, Users, X, Save, Gauge } from 'lucide-react'
-import { createManagedUser, deleteManagedUser, getAdminUsage, getManagedUsers, updateManagedUser, type AdminUsage, type ManagedUser } from '../api/admin'
+import { Activity, Database, Pencil, ShieldCheck, Trash2, UserPlus, Users, X, Save, Gauge, RefreshCw } from 'lucide-react'
+import { createManagedUser, deleteManagedUser, getAdminUsage, getAdminSnapshotStatus, getManagedUsers, resumeAdminSnapshot, updateManagedUser, type AdminUsage, type AdminSnapshotStatus, type ManagedUser } from '../api/admin'
 import { formatNumber } from '../utils/numberFormat'
+import ConfirmDialog from '../components/ConfirmDialog'
 
 function formatDate(input: string | null | undefined) {
   if (!input) return 'Jamais'
@@ -18,6 +19,8 @@ function percent(value: string | number | null | undefined, limit: number) {
 export default function AdminPage({ currentUserId }: { currentUserId: string | number }) {
   const [users, setUsers] = useState<ManagedUser[]>([])
   const [usage, setUsage] = useState<AdminUsage | null>(null)
+  const [snapshotStatus, setSnapshotStatus] = useState<AdminSnapshotStatus | null>(null)
+  const [snapshotBusy, setSnapshotBusy] = useState(false)
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -29,22 +32,46 @@ export default function AdminPage({ currentUserId }: { currentUserId: string | n
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
+  const [pendingDeleteUser, setPendingDeleteUser] = useState<ManagedUser | null>(null)
 
   async function refresh() {
-    const [userResult, usageResult] = await Promise.all([getManagedUsers(), getAdminUsage()])
+    const [userResult, usageResult, snapshotResult] = await Promise.all([getManagedUsers(), getAdminUsage(), getAdminSnapshotStatus()])
     setUsers(userResult.users)
     setUsage(usageResult)
+    setSnapshotStatus(snapshotResult.snapshot)
   }
 
   useEffect(() => {
     let active = true
-    Promise.all([getManagedUsers(), getAdminUsage()]).then(([userResult, usageResult]) => {
+    Promise.all([getManagedUsers(), getAdminUsage(), getAdminSnapshotStatus()]).then(([userResult, usageResult, snapshotResult]) => {
       if (!active) return
-      setUsers(userResult.users); setUsage(usageResult)
+      setUsers(userResult.users); setUsage(usageResult); setSnapshotStatus(snapshotResult.snapshot)
     }).catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : 'Impossible de charger les données administratives.') })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    if (snapshotStatus?.status !== 'running') return
+    let active = true
+    const timer = window.setInterval(() => {
+      void getAdminSnapshotStatus().then((result) => {
+        if (active) setSnapshotStatus(result.snapshot)
+      }).catch(() => undefined)
+    }, 5000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [snapshotStatus?.snapshot_id, snapshotStatus?.status])
+
+  async function handleResumeSnapshot() {
+    setError(null); setSuccess(null); setSnapshotBusy(true)
+    try {
+      await resumeAdminSnapshot()
+      setSnapshotStatus((current) => current ? { ...current, status: 'running', worker_lease_until: null } : current)
+      setSuccess('Un lot de reprise a été lancé. La progression sera actualisée automatiquement ; les lots suivants restent pris en charge par le planificateur.')
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Impossible de reprendre cette snapshot.')
+    } finally { setSnapshotBusy(false) }
+  }
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(null); setSuccess(null); setBusy(true)
@@ -76,18 +103,41 @@ export default function AdminPage({ currentUserId }: { currentUserId: string | n
     finally { setBusy(false) }
   }
 
-  async function handleDelete(user: ManagedUser) {
-    if (!window.confirm(`Supprimer le compte « ${user.username} » ? Cette action est irréversible.`)) return
+  function handleDelete(user: ManagedUser) {
+    if (String(user.user_id) === String(currentUserId) || busy) return
+    setPendingDeleteUser(user)
+  }
+
+  async function confirmDeleteUser() {
+    const user = pendingDeleteUser
+    if (!user || busy) return
     setError(null); setSuccess(null); setBusy(true)
-    try { await deleteManagedUser(user.user_id); await refresh(); setSuccess(`Le compte « ${user.username} » a été supprimé.`) }
-    catch (err: unknown) { setError(err instanceof Error ? err.message : 'Impossible de supprimer cet utilisateur.') }
-    finally { setBusy(false) }
+    try {
+      await deleteManagedUser(user.user_id)
+      await refresh()
+      setSuccess(`Le compte « ${user.username} » a été supprimé.`)
+      setPendingDeleteUser(null)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Impossible de supprimer cet utilisateur.')
+      setPendingDeleteUser(null)
+    } finally { setBusy(false) }
   }
 
   const today = usage?.today
   const limits = usage?.freeLimits
+  const snapshotLeaseActive = Boolean(snapshotStatus?.worker_lease_until && new Date(snapshotStatus.worker_lease_until).getTime() > Date.now())
+  const snapshotCanResume = Boolean(snapshotStatus && ['running', 'partial', 'failed'].includes(snapshotStatus.status) && !snapshotLeaseActive)
 
   return <div className="page-content">
+    <ConfirmDialog
+      open={pendingDeleteUser !== null}
+      title="Supprimer ce compte ?"
+      message={pendingDeleteUser ? `Le compte « ${pendingDeleteUser.username} » sera définitivement supprimé. Cette action est irréversible.` : ''}
+      confirmLabel="Supprimer le compte"
+      busy={busy}
+      onCancel={() => setPendingDeleteUser(null)}
+      onConfirm={confirmDeleteUser}
+    />
     <section className="panel page-panel">
       <div className="panel-header page-panel-header"><div><p className="eyebrow">ACCÈS RESTREINT</p><h2>Administration des utilisateurs</h2><p>Créer, modifier les comptes, attribuer les rôles et suivre l’activité applicative.</p></div><ShieldCheck size={24} /></div>
       <form className="admin-create-form" onSubmit={(event) => void handleCreate(event)}>
@@ -117,6 +167,30 @@ export default function AdminPage({ currentUserId }: { currentUserId: string | n
         </div>
         <div className="admin-usage-month"><span>Depuis le début du mois UTC</span><strong>{count(usage.month.api_requests)} requêtes API</strong><strong>{count(usage.month.db_statements)} instructions SQL</strong><strong>{count(usage.month.analysis_requests)} appels de calcul</strong></div>
       </> : <p className="page-message">Les métriques sont indisponibles.</p>}
+    </section>
+
+    <section className="panel page-panel admin-snapshot-panel">
+      <div className="panel-header page-panel-header"><div><p className="eyebrow">CAPTURES DU MONDE</p><h2>Snapshots Anathas</h2><p>Consulter l'état de la dernière capture et reprendre manuellement un créneau incomplet.</p></div><Database size={24} /></div>
+      {snapshotStatus ? <div className="admin-snapshot-status">
+        <div className="admin-snapshot-status__main">
+          <span className={`anathas-status anathas-status--${snapshotStatus.status}`}>
+            {snapshotStatus.status === 'completed' ? 'Terminée' : snapshotStatus.status === 'running' ? 'En cours' : snapshotStatus.status === 'partial' ? 'Partielle' : 'Échec'}
+          </span>
+          <strong>{snapshotStatus.game_turn == null ? 'Tour non attribué' : `Tour ${formatNumber(snapshotStatus.game_turn)}`} · {snapshotStatus.snapshot_phase === 'start' ? 'Début de tour' : 'Fin de tour'}</strong>
+          <span>Snapshot #{snapshotStatus.snapshot_id} · démarrée le {formatDate(snapshotStatus.started_at)}</span>
+        </div>
+        <div className="admin-snapshot-status__stats">
+          <div><span>Pays capturés</span><strong>{count(snapshotStatus.captured_country_count)} / {count(snapshotStatus.expected_country_count)}</strong></div>
+          <div><span>Fiches en échec</span><strong>{count(snapshotStatus.details_failed_count)}</strong></div>
+          <div><span>Dernière finalisation</span><strong>{formatDate(snapshotStatus.completed_at)}</strong></div>
+        </div>
+        {snapshotStatus.error_message && <p className="notice notice--error" role="status">{snapshotStatus.error_message}</p>}
+      </div> : <p className="page-message">Aucune snapshot n'a encore été enregistrée.</p>}
+      <div className="form-actions admin-snapshot-actions">
+        <button type="button" className="primary-button" disabled={snapshotBusy || !snapshotCanResume} onClick={() => void handleResumeSnapshot()}><RefreshCw size={16} /> {snapshotBusy ? 'Reprise demandée…' : 'Reprendre la snapshot manuellement'}</button>
+        <button type="button" className="secondary-button" disabled={snapshotBusy} onClick={() => void getAdminSnapshotStatus().then((result) => setSnapshotStatus(result.snapshot)).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Impossible d’actualiser la snapshot.'))}><RefreshCw size={15} /> Actualiser</button>
+      </div>
+      <p className="page-footnote">La reprise cible le créneau incomplet le plus récent, respecte le verrou anti-doublon et ne traite qu’un lot par invocation afin de rester sous les limites de requêtes externes. Le planificateur poursuit ensuite les lots suivants.</p>
     </section>
 
     <section className="panel page-panel">

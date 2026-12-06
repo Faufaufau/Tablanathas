@@ -11,6 +11,7 @@ import {
 import type { PlayerHistoryPoint } from '../types/history'
 import { formatNumber } from '../utils/numberFormat'
 import { getRegularCycleTicks } from '../utils/chartTicks'
+import { normalizeEconomicScenarioLabel } from '../utils/economicScenarioLabel'
 
 type ChartPoint = { tour: number } & Record<string, number | null>
 type Series = { key: string; label: string; color: string }
@@ -51,7 +52,7 @@ function economicAxis(input: number): string {
 }
 
 function cleanScenarioName(input: string | null | undefined): string {
-  return (input ?? '—').trim() || '—'
+  return normalizeEconomicScenarioLabel(input)
 }
 
 function HistoryChart({
@@ -97,7 +98,7 @@ function HistoryChart({
               width={compact || yAxisFormatter ? 104 : 72}
             />
             <Tooltip
-              contentStyle={{ background: '#141c30', border: '1px solid #34415f' }}
+              contentStyle={{ background: '#000000', border: '1px solid #42102f' }}
               labelFormatter={(v) =>
   `C${formatNumber(
     typeof v === "string" || typeof v === "number" ? v : null
@@ -164,8 +165,8 @@ export default function PlayerHistoryCharts({ history, playerName, selectedTurn,
     { label: 'Industrie', value: selectedPoint.industry_scenario_billion },
     { label: 'Agro-industrie (Agriculture + Industrie)', value: selectedPoint.mixed_agriculture_industry_scenario_billion },
     { label: 'Commerce', value: selectedPoint.commerce_scenario_billion },
-    { label: 'Guerre (Industrie + Commerce + Complexe militaro-industriel)', value: selectedPoint.war_scenario_billion },
-    { label: 'Agro-industrie militarisée (Agriculture + Industrie + Complexe militaro-industriel)', value: selectedPoint.militarized_agro_industry_scenario_billion },
+    { label: 'Industrie commerciale (Industrie + Commerce)', value: selectedPoint.war_scenario_billion },
+    { label: 'Agro-industrie militarisée (Agriculture + Industrie)', value: selectedPoint.militarized_agro_industry_scenario_billion },
     ...(selectedPoint.custom_scenario_enabled ? [{ label: selectedPoint.custom_scenario_name || 'Scénario personnalisé', value: selectedPoint.custom_economic_scenario_billion }] : []),
   ] : []
 

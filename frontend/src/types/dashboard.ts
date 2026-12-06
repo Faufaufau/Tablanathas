@@ -21,6 +21,8 @@ export interface DashboardPlayer {
   estimated_tech_sup_level?: string | number
   tech_progress_score?: string | number
   player_happiness?: string | number | null
+  happiness_trigger_enabled?: boolean
+  happiness_trigger_threshold?: string | number
   population: string
 
   // Éducation et rentabilité
@@ -36,6 +38,11 @@ export interface DashboardPlayer {
   profitability_rank: string | null
   projected_profitability_rank: string | null
   gmh_multiplier: string
+  wonder_type?: string | null
+  ultimate_economic_wonder_enabled?: boolean
+  ultimate_humanist_wonder_enabled?: boolean
+  ultimate_warrior_wonder_enabled?: boolean
+  soldier_material_divisor?: string | number
   profitability_10_turns: string | null
   profitability_10_turn_rank: string | null
 
@@ -51,6 +58,11 @@ export interface DashboardPlayer {
   tech_sup_cohesion_level?: string | number
   tech_sup_productivity_level?: string | number
   tech_sup_profit_level?: string | number
+  industry_pillar_bonus_i_count?: string | number
+  industry_pillar_bonus_ii_count?: string | number
+  industry_pillar_bonus_iii_count?: string | number
+  commerce_pillar_bonus_i_count?: string | number
+  commerce_pillar_bonus_ii_count?: string | number
   cohesion_population_multiplier?: string | number
   industry_productivity_multiplier?: string | number
   commerce_profit_multiplier?: string | number
@@ -122,3 +134,5 @@ export interface DashboardPlayer {
   max_economic_potential_billion: string
   economic_potential_rank: string
 }
+
+export type PlayerDirectoryEntry = Pick<DashboardPlayer, 'player_id' | 'player_name' | 'current_game_turn' | 'player_happiness'>

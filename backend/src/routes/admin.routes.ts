@@ -1,12 +1,56 @@
 import { Router } from "express";
 import { hashPassword } from "../security/password.js";
 import { z } from "zod";
-import { pool, query } from "../db.js";
+import { pool, query, withFreshPool } from "../db.js";
 import { requireAuth } from "../middleware/require-auth.js";
 import { requireAdmin } from "../middleware/require-admin.js";
+import { resumeLatestIncompleteAnathasSnapshot } from "../services/anathas-snapshot.service.js";
+import { scheduleWorkerBackgroundTask } from "../worker-context.js";
 
 export const adminRouter = Router();
 adminRouter.use(requireAuth, requireAdmin);
+
+
+adminRouter.get("/snapshots/latest", async (_req, res, next) => {
+  try {
+    const rows = await query(
+      `SELECT snapshot_id::text, game_turn, snapshot_phase, status,
+              expected_country_count, captured_country_count, details_failed_count,
+              started_at, completed_at, retry_after, worker_lease_until, error_message
+       FROM public.anathas_snapshot_runs
+       ORDER BY CASE WHEN status IN ('running', 'partial', 'failed') THEN 0 ELSE 1 END,
+                scheduled_for DESC, started_at DESC
+       LIMIT 1`,
+    );
+    return res.json({ snapshot: rows[0] ?? null });
+  } catch (error) { next(error); }
+});
+
+adminRouter.post("/snapshots/resume", async (_req, res, next) => {
+  try {
+    const rows = await query(
+      `SELECT snapshot_id::text, status, worker_lease_until
+       FROM public.anathas_snapshot_runs
+       WHERE status IN ('running', 'partial', 'failed')
+       ORDER BY scheduled_for DESC, started_at DESC
+       LIMIT 1`,
+    );
+    const snapshot = rows[0] as { snapshot_id: string; status: string; worker_lease_until: Date | string | null } | undefined;
+    if (!snapshot || !["running", "partial", "failed"].includes(snapshot.status)) {
+      return res.status(409).json({ error: "La dernière snapshot est déjà terminée ; aucune reprise n'est nécessaire." });
+    }
+    const leaseUntil = snapshot.worker_lease_until ? new Date(snapshot.worker_lease_until).getTime() : 0;
+    if (Number.isFinite(leaseUntil) && leaseUntil > Date.now()) {
+      return res.status(409).json({ error: "Cette snapshot est déjà en cours de traitement." });
+    }
+    scheduleWorkerBackgroundTask(
+      withFreshPool(() => resumeLatestIncompleteAnathasSnapshot()).catch((error) => {
+        console.error(`[Admin] Impossible de reprendre la snapshot ${snapshot.snapshot_id}.`, error);
+      }),
+    );
+    return res.status(202).json({ accepted: true, snapshot_id: snapshot.snapshot_id });
+  } catch (error) { next(error); }
+});
 
 adminRouter.get("/users", async (_req, res, next) => {
   try {

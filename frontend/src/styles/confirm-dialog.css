@@ -1,0 +1,45 @@
+/* Boîte de confirmation interne à l’application. */
+.confirm-dialog-backdrop {
+  position: fixed;
+  z-index: 3000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 22px;
+  background: rgba(0, 0, 0, .78);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+}
+.confirm-dialog {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 14px;
+  width: min(100%, 470px);
+  padding: 22px;
+  color: #f7eaf3;
+  background: #050005;
+  border: 1px solid #81305f;
+  border-radius: 15px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .72), 0 0 28px rgba(255, 69, 203, .12);
+  outline: none;
+}
+.confirm-dialog__icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  color: #ff9bdd;
+  background: #300620;
+  border: 1px solid #7e2a5b;
+  border-radius: 11px;
+}
+.confirm-dialog__content { min-width: 0; }
+.confirm-dialog__content h2 { margin: 2px 0 7px; color: #fff0fa; font-family: var(--font-heading); font-size: 1.12rem; }
+.confirm-dialog__content p { margin: 0; color: #c3a9bb; font-size: .9rem; line-height: 1.55; overflow-wrap: anywhere; }
+.confirm-dialog__actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 6px; padding-top: 15px; border-top: 1px solid #321126; }
+.confirm-dialog__actions button { min-width: 112px; justify-content: center; }
+@media (max-width: 480px) {
+  .confirm-dialog { grid-template-columns: 36px minmax(0, 1fr); gap: 11px; padding: 17px; }
+  .confirm-dialog__icon { width: 36px; height: 36px; }
+  .confirm-dialog__actions { display: grid; grid-template-columns: 1fr 1fr; }
+}

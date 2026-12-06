@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { pool } from "../db.js";
 import { config } from "../config.js";
+import { ANATHAS_TIME_SLOTS, buildSlotsForDate, dateKey, type ScheduleSlot } from "./anathas-schedule.js";
 import { backfillMissingGlobalGemStats, captureGlobalGemStatsForTurn } from "./anathas-gems.service.js";
 import {
   ANATHAS_DETAIL_BATCH_SIZE,
@@ -17,15 +18,6 @@ import {
   type NormalizedAnathasCountry,
 } from "./anathas.service.js";
 
-type ScheduleSlot = {
-  key: string;
-  localAt: string;
-  date: string;
-  time: string;
-  phase: "start" | "end";
-  scheduledFor: Date;
-};
-
 type CaptureFailure = { countryId: string | null; countryName: string | null; error: string };
 type CountryCapture = {
   ranking: Record<string, unknown>;
@@ -35,68 +27,13 @@ type CountryCapture = {
   error?: string;
 };
 
-const TIME_SLOTS: Array<{ time: string; phase: ScheduleSlot["phase"] }> = [
-  { time: "00:00", phase: "end" },
-  { time: "05:05", phase: "start" },
-  { time: "18:00", phase: "end" },
-  { time: "20:05", phase: "start" },
-];
+// Paramètres de reprise et de sécurité de la file persistante de captures.
 const RUN_RETRY_DELAY_MS = 5 * 60 * 1000;
 const DETAIL_RETRY_DELAY_MS = 60 * 1000;
 const MAX_DETAIL_ATTEMPTS = 3;
 // Le lot est volontairement borné à 40 requêtes externes maximum par invocation.
 // La file persistante et le Cron chaque minute déclenchent autant de lots que nécessaire.
-// Si une invocation est interrompue brutalement, une autre peut reprendre après ce bail.
 const SNAPSHOT_LEASE_MS = 4 * 60 * 1000;
-
-function zonedParts(date: Date, timeZone: string): Record<string, string> {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  return Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, part.value]));
-}
-
-function localDateTimeToUtc(date: string, time: string, timeZone: string): Date {
-  const [year, month, day] = date.split("-").map(Number);
-  const [hour, minute] = time.split(":").map(Number);
-  const desired = Date.UTC(year, month - 1, day, hour, minute, 0);
-  let candidate = desired;
-  // Ajustement itératif : prend en compte automatiquement l'heure d'été / d'hiver.
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const parts = zonedParts(new Date(candidate), timeZone);
-    const represented = Date.UTC(
-      Number(parts.year), Number(parts.month) - 1, Number(parts.day),
-      Number(parts.hour), Number(parts.minute), Number(parts.second),
-    );
-    const delta = represented - desired;
-    if (delta === 0) break;
-    candidate -= delta;
-  }
-  return new Date(candidate);
-}
-
-function dateKey(date: Date, timeZone: string): string {
-  const parts = zonedParts(date, timeZone);
-  return `${parts.year}-${parts.month}-${parts.day}`;
-}
-
-function buildSlotsForDate(date: string): ScheduleSlot[] {
-  return TIME_SLOTS.map(({ time, phase }) => ({
-    key: `anathas:${date}:${time}`,
-    localAt: `${date} ${time} ${config.anathasTimezone}`,
-    date,
-    time,
-    phase,
-    scheduledFor: localDateTimeToUtc(date, time, config.anathasTimezone),
-  }));
-}
 
 function isTurnStart(slot: ScheduleSlot): boolean {
   return slot.phase === "start";
@@ -796,6 +733,106 @@ async function upsertPlayerTurnState(
   );
 }
 
+export type ManualSnapshotResumeResult = {
+  found: boolean;
+  snapshotId: string | null;
+  status: string | null;
+  batchesProcessed: number;
+  message: string;
+};
+
+/**
+ * Reprend le dernier créneau incomplet/partiel/en échec depuis le panel admin.
+ * Chaque appel reste borné à un lot ; le nombre de lots est plafonné afin de
+ * ne jamais transformer une action HTTP en capture non bornée.
+ */
+export async function resumeLatestIncompleteAnathasSnapshot(): Promise<ManualSnapshotResumeResult> {
+  const latest = await pool.query<{
+    snapshot_id: string;
+    schedule_key: string;
+    scheduled_local_at: string;
+    scheduled_for: Date | string;
+    snapshot_phase: "start" | "end";
+    status: string;
+    retry_after: Date | string | null;
+    worker_lease_until: Date | string | null;
+  }>(
+    `SELECT snapshot_id::text, schedule_key, scheduled_local_at, scheduled_for,
+            snapshot_phase, status, retry_after, worker_lease_until
+     FROM public.anathas_snapshot_runs
+     WHERE status IN ('running', 'partial', 'failed')
+     ORDER BY scheduled_for DESC, started_at DESC
+     LIMIT 1`,
+  );
+  const row = latest.rows[0];
+  if (!row || !["running", "partial", "failed"].includes(row.status)) {
+    return { found: false, snapshotId: null, status: row?.status ?? null, batchesProcessed: 0, message: "La dernière snapshot est déjà terminée ; aucune reprise n'est nécessaire." };
+  }
+
+  const leaseTime = row.worker_lease_until ? new Date(row.worker_lease_until).getTime() : 0;
+  if (Number.isFinite(leaseTime) && leaseTime > Date.now()) {
+    return { found: true, snapshotId: row.snapshot_id, status: row.status, batchesProcessed: 0, message: "Cette snapshot est déjà traitée par une autre invocation." };
+  }
+
+  const keyMatch = /^anathas:(\d{4}-\d{2}-\d{2}):(\d{2}:\d{2})$/.exec(row.schedule_key);
+  if (!keyMatch) {
+    throw new Error(`Impossible de reconstruire le créneau de la snapshot ${row.snapshot_id}.`);
+  }
+  const scheduledFor = new Date(row.scheduled_for);
+  if (Number.isNaN(scheduledFor.getTime())) {
+    throw new Error(`Date de planification invalide pour la snapshot ${row.snapshot_id}.`);
+  }
+  const slot: ScheduleSlot = {
+    key: row.schedule_key,
+    localAt: row.scheduled_local_at,
+    date: keyMatch[1],
+    time: keyMatch[2],
+    phase: row.snapshot_phase,
+    scheduledFor,
+  };
+
+  // Neutralise le délai de reprise automatique, sans toucher à un bail actif.
+  await pool.query(
+    `UPDATE public.anathas_snapshot_runs
+     SET retry_after = NULL, worker_lease_until = NULL, updated_at = now()
+     WHERE snapshot_id = $1
+       AND status IN ('running', 'partial', 'failed')
+       AND (worker_lease_until IS NULL OR worker_lease_until <= now())`,
+    [row.snapshot_id],
+  );
+
+  let batchesProcessed = 0;
+  let status = row.status;
+  for (let index = 0; index < 1; index += 1) {
+    await runAnathasSnapshot(slot);
+    batchesProcessed += 1;
+    const refreshed = await pool.query<{ status: string; retry_after: Date | string | null; worker_lease_until: Date | string | null }>(
+      `SELECT status, retry_after, worker_lease_until
+       FROM public.anathas_snapshot_runs WHERE snapshot_id = $1`,
+      [row.snapshot_id],
+    );
+    const current = refreshed.rows[0];
+    if (!current) break;
+    status = current.status;
+    if (status !== "running") break;
+    const retryTime = current.retry_after ? new Date(current.retry_after).getTime() : 0;
+    const currentLease = current.worker_lease_until ? new Date(current.worker_lease_until).getTime() : 0;
+    if ((Number.isFinite(retryTime) && retryTime > Date.now()) || (Number.isFinite(currentLease) && currentLease > Date.now())) break;
+  }
+
+  return {
+    found: true,
+    snapshotId: row.snapshot_id,
+    status,
+    batchesProcessed,
+    message: status === "completed"
+      ? "Snapshot terminée."
+      : status === "partial"
+        ? "La snapshot reste partielle ; les fiches en échec peuvent être retentées."
+        : "Reprise effectuée ; le prochain lot pourra continuer automatiquement.",
+  };
+}
+
 export async function runAnathasSnapshot(slot: ScheduleSlot): Promise<void> {
   const client = await pool.connect();
   let runId: string | null = null;
@@ -835,23 +872,24 @@ export async function runAnathasSnapshot(slot: ScheduleSlot): Promise<void> {
       [slot.key, slot.localAt, slot.scheduledFor, slot.phase, SNAPSHOT_LEASE_MS],
     );
     if (!reservation.rows[0]) return;
-    runId = reservation.rows[0].snapshot_id;
+    const snapshotId = reservation.rows[0].snapshot_id;
+    runId = snapshotId;
 
     try {
-      // Une reprise d'une capture partielle ne retélécharge que les fiches en échec.
-      if (previousStatus === "partial") {
+      // Une reprise partielle ou échouée ne retélécharge que les fiches en échec.
+      if (previousStatus === "partial" || previousStatus === "failed") {
         await client.query(
           `UPDATE public.anathas_snapshot_country_queue
            SET status = 'pending', attempt_count = 0, next_attempt_at = NULL,
                error_message = NULL, updated_at = now()
            WHERE snapshot_id = $1 AND status = 'failed' AND country_id IS NOT NULL`,
-          [runId],
+          [snapshotId],
         );
       }
 
-      await ensureSnapshotQueue(client, runId);
-      await processNextDetailBatch(client, runId);
-      const summary = await getQueueSummary(client, runId);
+      await ensureSnapshotQueue(client, snapshotId);
+      await processNextDetailBatch(client, snapshotId);
+      const summary = await getQueueSummary(client, snapshotId);
 
       if (summary.pending > 0 || summary.retryable > 0) {
         const nextRetry = summary.pending > 0 ? null : summary.nextRetryAt;
@@ -867,7 +905,7 @@ export async function runAnathasSnapshot(slot: ScheduleSlot): Promise<void> {
              worker_lease_until = NULL,
              updated_at = now()
            WHERE snapshot_id = $1`,
-          [runId, summary.total, summary.completed, summary.total - summary.completed, nextRetry],
+          [snapshotId, summary.total, summary.completed, summary.total - summary.completed, nextRetry],
         );
         console.info(
           `[Anathas snapshots] Progression ${slot.localAt} : ${summary.completed}/${summary.total} fiches récupérées ; ` +
@@ -878,21 +916,21 @@ export async function runAnathasSnapshot(slot: ScheduleSlot): Promise<void> {
       }
 
       // Toutes les fiches sont traitées (succès ou tentatives épuisées) : finalisation.
-      const capture = await buildCaptureFromQueue(client, runId);
+      const capture = await buildCaptureFromQueue(client, snapshotId);
       const validWithDetails = capture.countries.filter((entry) => entry.normalized && entry.rawDetails);
       const completed = capture.failures.length === 0 && validWithDetails.length === capture.expected;
       const allNormalized = capture.countries.flatMap((entry) => entry.normalized ? [entry.normalized] : []);
 
       await client.query("BEGIN");
       try {
-        const { gameTurn, gameId } = await assignGameTurn(client, slot, runId, capture.countries, completed);
-        await client.query(`DELETE FROM public.anathas_country_snapshots WHERE snapshot_id = $1`, [runId]);
+        const { gameTurn, gameId } = await assignGameTurn(client, slot, snapshotId, capture.countries, completed);
+        await client.query(`DELETE FROM public.anathas_country_snapshots WHERE snapshot_id = $1`, [snapshotId]);
         const playerLinks = new Map<string, { playerId: string | null; totalZones: number; habitableZones: number }>();
         for (const country of allNormalized) {
-          const linked = await insertCountrySnapshot(client, runId, country, completed, gameId);
+          const linked = await insertCountrySnapshot(client, snapshotId, country, completed, gameId);
           playerLinks.set(country.countryId, linked);
         }
-        await updateResearchBudgetEstimates(client, runId, gameTurn);
+        await updateResearchBudgetEstimates(client, snapshotId, gameTurn);
 
         if (completed) {
           for (const country of allNormalized) {
@@ -900,7 +938,7 @@ export async function runAnathasSnapshot(slot: ScheduleSlot): Promise<void> {
             if (!linked?.playerId) throw new Error(`Liaison joueur manquante pour le pays ${country.countryId}.`);
             await upsertPlayerTurnState(
               client, country, linked.playerId, gameId, gameTurn,
-              linked.totalZones, linked.habitableZones, runId,
+              linked.totalZones, linked.habitableZones, snapshotId,
             );
           }
         }
@@ -919,7 +957,7 @@ export async function runAnathasSnapshot(slot: ScheduleSlot): Promise<void> {
             updated_at = now()
            WHERE snapshot_id = $1`,
           [
-            runId, capture.expected, validWithDetails.length, capture.failures.length,
+            snapshotId, capture.expected, validWithDetails.length, capture.failures.length,
             JSON.stringify(capture.failures), completed ? "completed" : "partial",
             completed ? null : `Capture incomplète : ${capture.failures.length} fiche(s) manquante(s).`, RUN_RETRY_DELAY_MS,
           ],
@@ -958,19 +996,30 @@ export async function runAnathasSnapshot(slot: ScheduleSlot): Promise<void> {
  * sous une ancienne date. Les créneaux manqués ou incomplets sont donc
  * abandonnés dès qu'un créneau plus récent devient exigible.
  */
-async function schedulerTickMain(): Promise<void> {
+export type SchedulerTickResult = {
+  slotKey: string | null;
+  status: string | null;
+  retryAt: number | null;
+  leaseUntil: number | null;
+};
+
+async function schedulerTickMain(): Promise<SchedulerTickResult> {
   const now = new Date();
   const today = dateKey(now, config.anathasTimezone);
-  const currentSlot = buildSlotsForDate(today)
+  const currentSlot = buildSlotsForDate(today, config.anathasTimezone)
     .filter((slot) => slot.scheduledFor.getTime() <= now.getTime())
     .sort((a, b) => a.scheduledFor.getTime() - b.scheduledFor.getTime())
     .at(-1);
 
   // Avant le premier créneau de la journée, on attend le prochain tick.
-  if (!currentSlot) return;
+  if (!currentSlot) return { slotKey: null, status: null, retryAt: null, leaseUntil: null };
 
-  const result = await pool.query<{ status: string; retry_after: Date | null }>(
-    `SELECT status, retry_after
+  const result = await pool.query<{
+    status: string;
+    retry_after: Date | null;
+    worker_lease_until: Date | null;
+  }>(
+    `SELECT status, retry_after, worker_lease_until
      FROM public.anathas_snapshot_runs
      WHERE schedule_key = $1
      ORDER BY snapshot_id DESC
@@ -992,17 +1041,32 @@ async function schedulerTickMain(): Promise<void> {
         console.warn("[Anathas stats] Impossible d'archiver les pierres précieuses pour ce tour.", error);
       });
     }
-    return;
+    return { slotKey: currentSlot.key, status: "completed", retryAt: null, leaseUntil: null };
   }
 
   // Respecte le délai de reprise pour le créneau courant uniquement.
-  // Dès que le créneau suivant arrive, celui-ci n'est plus sélectionné :
-  // les erreurs d'un ancien tour ne bloquent donc pas les captures suivantes.
-  if (run?.retry_after && new Date(run.retry_after).getTime() > now.getTime()) return;
+  // Le Worker peut ainsi attendre dans KV sans réveiller PostgreSQL chaque minute.
+  if (run?.retry_after && new Date(run.retry_after).getTime() > now.getTime()) {
+    return {
+      slotKey: currentSlot.key,
+      status: run.status,
+      retryAt: new Date(run.retry_after).getTime(),
+      leaseUntil: run.worker_lease_until ? new Date(run.worker_lease_until).getTime() : null,
+    };
+  }
 
   await runAnathasSnapshot(currentSlot);
-  const completedAfterCapture = await pool.query<{ game_turn: number | null; status: string }>(
-    `SELECT game_turn, status FROM public.anathas_snapshot_runs WHERE schedule_key = $1 ORDER BY snapshot_id DESC LIMIT 1`,
+  const completedAfterCapture = await pool.query<{
+    game_turn: number | null;
+    status: string;
+    retry_after: Date | null;
+    worker_lease_until: Date | null;
+  }>(
+    `SELECT game_turn, status, retry_after, worker_lease_until
+     FROM public.anathas_snapshot_runs
+     WHERE schedule_key = $1
+     ORDER BY snapshot_id DESC
+     LIMIT 1`,
     [currentSlot.key],
   );
   const completedRun = completedAfterCapture.rows[0];
@@ -1011,27 +1075,41 @@ async function schedulerTickMain(): Promise<void> {
       console.warn("[Anathas stats] Impossible d'archiver les pierres précieuses pour ce tour.", error);
     });
   }
+
+  return {
+    slotKey: currentSlot.key,
+    status: completedRun?.status ?? null,
+    retryAt: completedRun?.retry_after ? new Date(completedRun.retry_after).getTime() : null,
+    leaseUntil: completedRun?.worker_lease_until ? new Date(completedRun.worker_lease_until).getTime() : null,
+  };
 }
 
-export async function schedulerTick(): Promise<void> {
-  try {
-    await schedulerTickMain()
-  } finally {
-    // Exécute le rattrapage après la capture prioritaire du créneau courant.
-    // Le lot est borné et les erreurs n'empêchent jamais le planificateur de tourner.
-    await backfillMissingGlobalGemStats().catch((error) => {
-      console.warn("[Anathas stats] Impossible de vérifier le rattrapage des pierres historiques.", error);
-    });
-  }
+/**
+ * Traite un lot de la capture exigible la plus récente.
+ * Le rattrapage des statistiques historiques est volontairement séparé :
+ * le Worker le déclenche à intervalles espacés, et non à chaque minute.
+ */
+export async function schedulerTick(): Promise<SchedulerTickResult> {
+  return schedulerTickMain();
 }
 
 export function startAnathasSnapshotScheduler(): () => void {
   let busy = false;
+  let lastGemBackfillAt = 0;
   const tick = async () => {
     if (busy) return;
     busy = true;
     try {
-      await schedulerTick();
+      const result = await schedulerTick();
+      // Le mode serveur Node conserve le rattrapage historique, mais l'espace
+      // à six heures. En production Cloudflare, le Worker pilote cette tâche via KV.
+      const captureIsIdle = !result.slotKey || result.status === "completed";
+      if (captureIsIdle && Date.now() - lastGemBackfillAt >= 6 * 60 * 60 * 1000) {
+        lastGemBackfillAt = Date.now();
+        await backfillMissingGlobalGemStats().catch((error) => {
+          console.warn("[Anathas stats] Impossible de vérifier le rattrapage des pierres historiques.", error);
+        });
+      }
     } catch (error) {
       console.error("[Anathas snapshots] Le planificateur n'a pas pu vérifier les créneaux.", error);
     } finally {
@@ -1040,6 +1118,6 @@ export function startAnathasSnapshotScheduler(): () => void {
   };
   void tick();
   const timer = setInterval(() => void tick(), config.anathasSnapshotPollMs);
-  console.info(`[Anathas snapshots] Planificateur activé (${config.anathasTimezone}, ${TIME_SLOTS.map((slot) => slot.time).join(", ")}).`);
+  console.info(`[Anathas snapshots] Planificateur activé (${config.anathasTimezone}, ${ANATHAS_TIME_SLOTS.map((slot) => slot.time).join(", ")}).`);
   return () => clearInterval(timer);
 }

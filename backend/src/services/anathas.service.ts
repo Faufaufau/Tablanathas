@@ -362,10 +362,11 @@ export function wonderMultipliers(type: string | null): {
   researchFundingMultiplier: string;
 } {
   const normalized = (type ?? "").trim().toLowerCase();
-  const match = normalized.match(/^([xcehgd])([+*])?$/);
+  const match = normalized.match(/^([xcehgd])([+*#])?$/);
   const category = match?.[1] ?? "";
   const suffix = match?.[2] ?? "";
-  const great = suffix === "*";
+  const ultimate = suffix === "#";
+  const great = suffix === "*" || ultimate;
   const standard = suffix === "+" || great;
   return {
     gmsMultiplier: category === "x" && great ? "0.6" : "1",

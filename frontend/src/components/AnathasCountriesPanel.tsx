@@ -32,7 +32,15 @@ function formatDelta(value: string | number | null | undefined): string {
 
 function wonderLabel(country: AnathasSnapshotCountry): string {
   if (!country.wonder_type && country.wonder_score == null) return '—'
-  const type = country.wonder_type ?? 'Type inconnu'
+  const rawType = (country.wonder_type ?? '').trim().toLowerCase()
+  const categories: Record<string, string> = {
+    x: 'Scientifique', c: 'Écologique', e: 'Économique',
+    h: 'Humaniste', g: 'Guerrière', d: 'Diplomatique',
+  }
+  const match = rawType.match(/^([xcehgd])([+*#])?$/)
+  const type = match
+    ? `${match[2] === '#' ? 'Ultime Merveille' : match[2] === '*' ? 'Grande Merveille' : match[2] === '+' ? 'Merveille' : 'Monument'} ${categories[match[1]]}`
+    : country.wonder_type ?? 'Type inconnu'
   const size = country.wonder_score == null ? '' : ` · taille ${formatExact(country.wonder_score)}`
   return `${type}${size}`
 }

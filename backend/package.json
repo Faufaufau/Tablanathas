@@ -10,7 +10,11 @@
     "check": "tsc --noEmit",
     "db:bootstrap": "tsx scripts/bootstrap-database.ts",
     "user:create": "tsx scripts/create-user.ts",
-    "test:anathas-batching": "tsx scripts/test-anathas-batching.ts"
+    "test:anathas-batching": "tsx scripts/test-anathas-batching.ts",
+    "test:official-war-history": "tsx scripts/test-official-war-history.ts",
+    "test:education-pillars": "tsx scripts/test-education-pillars.ts",
+    "test:ultimate-wonders": "tsx scripts/test-ultimate-wonders.ts",
+    "test:war-simulator": "tsx scripts/test-war-simulator.ts"
   },
   "dependencies": {
     "connect-pg-simple": "^10.0.0",

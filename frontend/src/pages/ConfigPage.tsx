@@ -4,6 +4,7 @@ import { Check, KeyRound, Plus, Save, Settings2, Star, Trash2 } from 'lucide-rea
 import { createUserScenario, deleteUserScenario, getUserConfig, saveUserSettings, setUserDefaultScenario, updateUserScenario, type EconomicParameters, type PersonalSettings, type UserConfig, type UserScenario } from '../api/config'
 import { changeOwnPassword } from '../api/auth'
 import { formatNumber } from '../utils/numberFormat'
+import ConfirmDialog from '../components/ConfirmDialog'
 
 const initialParameters: EconomicParameters = {
   mixed_agriculture_industry_agriculture_population_pct: 70,
@@ -33,11 +34,11 @@ const allocationGroups: { id: string; title: string; description: string; indust
     { key: 'mixed_agriculture_industry_agriculture_population_pct', label: 'Population affectée à l’agriculture' },
     { key: 'mixed_agriculture_industry_industry_population_pct', label: 'Population affectée à l’industrie' },
   ] },
-  { id: 'war', title: 'Guerre (Industrie + Commerce + Complexe militaro-industriel)', description: 'La contribution de la part industrielle est divisée par 10 dans le calcul du potentiel économique (30 % affichés correspondent à 3 % utilisés).', industryPenalty: true, fields: [
+  { id: 'war', title: 'Industrie commerciale (Industrie + Commerce)', description: 'La contribution de la part industrielle est divisée par 10 dans le calcul du potentiel économique (30 % affichés correspondent à 3 % utilisés).', industryPenalty: true, fields: [
     { key: 'military_industry_population_pct', label: 'Population affectée à l’industrie' },
     { key: 'military_commerce_population_pct', label: 'Population affectée au commerce' },
   ] },
-  { id: 'militarized-agro-industry', title: 'Agro-industrie militarisée (Agriculture + Industrie + Complexe militaro-industriel)', description: 'La contribution de la part industrielle est divisée par 10 dans le calcul du potentiel économique (30 % affichés correspondent à 3 % utilisés).', industryPenalty: true, fields: [
+  { id: 'militarized-agro-industry', title: 'Agro-industrie militarisée (Agriculture + Industrie)', description: 'La contribution de la part industrielle est divisée par 10 dans le calcul du potentiel économique (30 % affichés correspondent à 3 % utilisés).', industryPenalty: true, fields: [
     { key: 'militarized_agro_industry_agriculture_population_pct', label: 'Population affectée à l’agriculture' },
     { key: 'militarized_agro_industry_industry_population_pct', label: 'Population affectée à l’industrie' },
   ] },
@@ -65,10 +66,40 @@ const zonePercentageFields: { key: ZonePercentageKey; label: string; hint: strin
   { key: 'default_industrial_zones_pct', label: 'Zones industrielles', hint: 'Pourcentage appliqué au total de zones de chaque joueur.' },
   { key: 'default_commercial_zones_pct', label: 'Zones commerciales', hint: 'Pourcentage appliqué au total de zones de chaque joueur.' },
 ]
+type DefaultPillarKey =
+  | 'default_industry_pillar_bonus_i_count'
+  | 'default_industry_pillar_bonus_ii_count'
+  | 'default_industry_pillar_bonus_iii_count'
+  | 'default_commerce_pillar_bonus_i_count'
+  | 'default_commerce_pillar_bonus_ii_count'
+const defaultIndustryPillarBonuses: Array<{ key: DefaultPillarKey; label: string; cost: number; bonus: number }> = [
+  { key: 'default_industry_pillar_bonus_i_count', label: 'Industrie I', cost: 1, bonus: 30 },
+  { key: 'default_industry_pillar_bonus_ii_count', label: 'Industrie II', cost: 2, bonus: 60 },
+  { key: 'default_industry_pillar_bonus_iii_count', label: 'Industrie III', cost: 3, bonus: 90 },
+]
+const defaultCommercePillarBonuses: Array<{ key: DefaultPillarKey; label: string; cost: number; bonus: number }> = [
+  { key: 'default_commerce_pillar_bonus_i_count', label: 'Commerce I', cost: 1, bonus: 45 },
+  { key: 'default_commerce_pillar_bonus_ii_count', label: 'Commerce II', cost: 2, bonus: 90 },
+]
+const defaultPillarKeys: DefaultPillarKey[] = [
+  'default_industry_pillar_bonus_i_count',
+  'default_industry_pillar_bonus_ii_count',
+  'default_industry_pillar_bonus_iii_count',
+  'default_commerce_pillar_bonus_i_count',
+  'default_commerce_pillar_bonus_ii_count',
+]
+function normalizePillarDefaults(value: PersonalSettings): PersonalSettings {
+  const normalized = { ...value }
+  for (const key of defaultPillarKeys) {
+    const raw = normalized[key]
+    normalized[key] = raw === null || raw === undefined ? 1 : Number(raw) > 0 ? 1 : 0
+  }
+  return normalized
+}
 
 export default function ConfigPage() {
   const [config, setConfig] = useState<UserConfig | null>(null)
-  const [settings, setSettings] = useState<PersonalSettings>({ default_agricultural_zones_pct: 10, default_habitable_zones_pct: 40, default_industrial_zones_pct: 20, default_commercial_zones_pct: 30, population_in_economy_pct: 80, default_budget_200_enabled: false, default_dense_residential_zones_enabled: true, default_social_integration_pact_enabled: false, default_reduced_holidays_enabled: false, default_forest_exploitation_enabled: false, default_industrial_zone_housing_enabled: false })
+  const [settings, setSettings] = useState<PersonalSettings>({ default_agricultural_zones_pct: 10, default_habitable_zones_pct: 40, default_industrial_zones_pct: 20, default_commercial_zones_pct: 30, population_in_economy_pct: 80, default_budget_200_enabled: false, default_dense_residential_zones_enabled: true, default_social_integration_pact_enabled: false, default_reduced_holidays_enabled: false, default_forest_exploitation_enabled: false, default_industrial_zone_housing_enabled: false, default_industry_pillar_bonus_i_count: 1, default_industry_pillar_bonus_ii_count: 1, default_industry_pillar_bonus_iii_count: 1, default_commerce_pillar_bonus_i_count: 1, default_commerce_pillar_bonus_ii_count: 1, happiness_trigger_enabled: true, happiness_trigger_threshold: 80 })
   const [selectedId, setSelectedId] = useState('')
   const [draft, setDraft] = useState<UserScenario | null>(null)
   const [loading, setLoading] = useState(true)
@@ -79,10 +110,11 @@ export default function ConfigPage() {
   const [newPassword, setNewPassword] = useState('')
   const [confirmNewPassword, setConfirmNewPassword] = useState('')
   const [passwordBusy, setPasswordBusy] = useState(false)
+  const [confirmScenarioDeleteOpen, setConfirmScenarioDeleteOpen] = useState(false)
 
   async function loadConfig(preferredId?: string) {
     const data = await getUserConfig()
-    setConfig(data); setSettings(data.settings)
+    setConfig(data); setSettings(normalizePillarDefaults(data.settings))
     const item = data.scenarios.find((scenario) => String(scenario.scenario_id) === preferredId)
       ?? data.scenarios.find((scenario) => scenario.is_default) ?? data.scenarios[0]
     setSelectedId(item ? String(item.scenario_id) : '')
@@ -93,7 +125,7 @@ export default function ConfigPage() {
     let active = true
     getUserConfig().then((data) => {
       if (!active) return
-      setConfig(data); setSettings(data.settings)
+      setConfig(data); setSettings(normalizePillarDefaults(data.settings))
       const item = data.scenarios.find((scenario) => scenario.is_default) ?? data.scenarios[0]
       if (item) { setSelectedId(String(item.scenario_id)); setDraft(cloneScenario(item)) }
     }).catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : 'Impossible de charger la configuration.') })
@@ -117,6 +149,8 @@ export default function ConfigPage() {
   const zonePercentageTotal = zonePercentageFields.reduce((total, field) => total + Number(settings[field.key] || 0), 0)
   const populationInEconomy = Number(settings.population_in_economy_pct)
   const populationInEconomyValid = Number.isFinite(populationInEconomy) && populationInEconomy >= 0 && populationInEconomy <= 100
+  const happinessThreshold = Number(settings.happiness_trigger_threshold)
+  const happinessThresholdValid = String(settings.happiness_trigger_threshold).trim() !== '' && Number.isFinite(happinessThreshold) && happinessThreshold >= 0 && happinessThreshold <= 100
   const zonePercentagesValid = zonePercentageFields.every((field) => {
     const percentage = Number(settings[field.key])
     return Number.isFinite(percentage) && percentage >= 0 && percentage <= 100
@@ -125,13 +159,33 @@ export default function ConfigPage() {
     const normalized = input === '' ? '' : String(Math.min(100, Math.max(0, Number(input))))
     setSettings((current) => ({ ...current, [key]: normalized }))
   }
+  const defaultIndustryPillarsOccupied = defaultIndustryPillarBonuses.reduce((sum, item) => sum + (Number(settings[item.key]) > 0 ? item.cost : 0), 0)
+  const defaultCommercePillarsOccupied = defaultCommercePillarBonuses.reduce((sum, item) => sum + (Number(settings[item.key]) > 0 ? item.cost : 0), 0)
+  function maxDefaultPillarCount(key: DefaultPillarKey): number {
+    const group = defaultIndustryPillarBonuses.some((item) => item.key === key) ? defaultIndustryPillarBonuses : defaultCommercePillarBonuses
+    const capacity = group === defaultIndustryPillarBonuses ? 7 : 9
+    const target = group.find((item) => item.key === key)
+    if (!target) return 0
+    const occupiedByOtherTypes = group.filter((item) => item.key !== key)
+      .reduce((sum, item) => sum + (Number(settings[item.key]) > 0 ? item.cost : 0), 0)
+    return occupiedByOtherTypes + target.cost <= capacity + 1e-6 ? 1 : 0
+  }
+  function toggleDefaultPillarBonus(key: DefaultPillarKey, checked: boolean) {
+    const nextSelection = checked ? 1 : 0
+    if (nextSelection && !maxDefaultPillarCount(key)) return
+    setSettings((current) => ({ ...current, [key]: nextSelection }))
+  }
   const saveSettings = () => {
-    if (!zonePercentagesValid || !populationInEconomyValid) {
-      setError(!zonePercentagesValid ? 'La somme des quatre pourcentages de zones ne doit pas dépasser 100 %.' : 'La population dans l’économie doit être comprise entre 0 et 100 %.')
+    if (!zonePercentagesValid || !populationInEconomyValid || !happinessThresholdValid
+      || defaultIndustryPillarsOccupied > 7 || defaultCommercePillarsOccupied > 9) {
+      setError(!zonePercentagesValid ? 'La somme des quatre pourcentages de zones ne doit pas dépasser 100 %.'
+        : !populationInEconomyValid ? 'La population dans l’économie doit être comprise entre 0 et 100 %.'
+          : !happinessThresholdValid ? 'Le seuil du trigger bonheur doit être compris entre 0 et 100.'
+            : 'Les bonus par défaut dépassent les piliers théoriques disponibles.')
       setSuccess(null)
       return
     }
-    return perform(async () => { const result = await saveUserSettings(settings); setSettings(result.settings) }, 'Hypothèses par défaut enregistrées.')
+    return perform(async () => { const result = await saveUserSettings(settings); setSettings(normalizePillarDefaults(result.settings)) }, 'Hypothèses par défaut enregistrées.')
   }
   const createScenario = () => {
     if (!config || config.scenarios.length >= config.max_scenarios) return
@@ -159,8 +213,13 @@ export default function ConfigPage() {
     void perform(async () => { await setUserDefaultScenario(draft.scenario_id); await loadConfig(String(draft.scenario_id)) }, 'Scénario défini par défaut.')
   }
   const removeScenario = () => {
-    if (!draft || draft.is_default || !window.confirm(`Supprimer « ${draft.scenario_name} » ?`)) return
-    void perform(async () => { await deleteUserScenario(draft.scenario_id); await loadConfig() }, 'Scénario supprimé.')
+    if (!draft || draft.is_default || busy) return
+    setConfirmScenarioDeleteOpen(true)
+  }
+  const confirmRemoveScenario = async () => {
+    if (!draft || draft.is_default) return
+    await perform(async () => { await deleteUserScenario(draft.scenario_id); await loadConfig() }, 'Scénario supprimé.')
+    setConfirmScenarioDeleteOpen(false)
   }
 
   async function changePassword(event: FormEvent<HTMLFormElement>) {
@@ -187,33 +246,93 @@ export default function ConfigPage() {
   if (loading) return <section className="panel page-panel"><p className="page-message">Chargement de la configuration…</p></section>
   if (!config) return <section className="panel page-panel"><p className="page-message page-message--error">{error ?? 'Configuration indisponible.'}</p></section>
 
-  return <div className="page-content">
+  return <div className="page-content config-page">
+    <ConfirmDialog
+      open={confirmScenarioDeleteOpen}
+      title="Supprimer ce scénario ?"
+      message={draft ? `Le scénario « ${draft.scenario_name} » sera définitivement supprimé.` : ''}
+      confirmLabel="Supprimer le scénario"
+      busy={busy}
+      onCancel={() => setConfirmScenarioDeleteOpen(false)}
+      onConfirm={confirmRemoveScenario}
+    />
     <section className="panel page-panel">
       <div className="panel-header page-panel-header"><div><p className="eyebrow">PRÉFÉRENCES PERSONNELLES</p><h2>Hypothèses par défaut</h2><p>Répartition par défaut des zones avant régulation spécifique par pays.</p></div><Settings2 size={24} /></div>
-      <div className="form-grid form-grid--three">
-        {zonePercentageFields.map((field) => <label className="form-field" key={field.key}>
-          <span>{field.label} — % du territoire habitable</span>
-          <input type="number" min="0" max="100" step="0.1" value={settings[field.key]} onChange={(e) => updateZonePercentage(field.key, e.target.value)} />
-          <small>{field.hint}</small>
-        </label>)}
-      </div>
-      <p className={`field-note config-zone-summary ${zonePercentagesValid ? '' : 'field-note--error'}`} role="status">
-        Répartition par défaut : {formatNumber(zonePercentageTotal, { maximumFractionDigits: 2 })} % / 100 % maximum.
-        {zonePercentagesValid ? ` Il restera ${formatNumber(Math.max(0, 100 - zonePercentageTotal), { maximumFractionDigits: 2 })} % non affecté.` : ' Réduis un ou plusieurs pourcentages avant d’enregistrer.'}
-        {' '}Les effectifs sont calculés individuellement pour chaque joueur à partir de floor(habitable_regions / 20'000), puis arrondis au plus proche sans dépasser le total disponible.
-      </p>
-      <fieldset className="parameter-group config-economy-population">
-        <legend>Hypothèse économique globale</legend>
-        <div className="form-grid form-grid--two">
-          <label className="form-field">
-            <span>Population dans l’économie — % de la population totale</span>
-            <input type="number" min="0" max="100" step="0.1" value={settings.population_in_economy_pct} onChange={(e) => setSettings((current) => ({ ...current, population_in_economy_pct: e.target.value }))} />
-            <small>Part de la population supposée investie dans l’économie. Ce multiplicateur s’applique à tous les scénarios avant leur répartition par branche.</small>
-          </label>
-        </div>
-      </fieldset>
-      <section className="config-parameter-section" aria-labelledby="config-laws-title">
-        <h3 className="config-parameter-section__title" id="config-laws-title">Lois</h3>
+      <section className="settings-section config-parameter-section" aria-labelledby="config-zones-title">
+        <h3 className="settings-section__title config-parameter-section__title" id="config-zones-title">Répartition des zones</h3>
+        <fieldset className="parameter-group">
+          <legend>Pourcentages des zones par défaut</legend>
+          <div className="form-grid form-grid--three">
+            {zonePercentageFields.map((field) => <label className="form-field" key={field.key}>
+              <span>{field.label} — % du territoire habitable</span>
+              <input type="number" min="0" max="100" step="0.1" value={settings[field.key]} onChange={(e) => updateZonePercentage(field.key, e.target.value)} />
+              <small>{field.hint}</small>
+            </label>)}
+          </div>
+          <p className={`field-note config-zone-summary ${zonePercentagesValid ? '' : 'field-note--error'}`} role="status">
+            Répartition par défaut : {formatNumber(zonePercentageTotal, { maximumFractionDigits: 2 })} % / 100 % maximum.
+            {zonePercentagesValid ? ` Il restera ${formatNumber(Math.max(0, 100 - zonePercentageTotal), { maximumFractionDigits: 2 })} % non affecté.` : ' Réduis un ou plusieurs pourcentages avant d’enregistrer.'}
+            {' '}Les effectifs sont calculés individuellement pour chaque joueur à partir de floor(habitable_regions / 20'000), puis arrondis au plus proche sans dépasser le total disponible.
+          </p>
+        </fieldset>
+      </section>
+      <section className="settings-section config-parameter-section" aria-labelledby="config-population-title">
+        <h3 className="settings-section__title config-parameter-section__title" id="config-population-title">Population dans l’économie</h3>
+        <fieldset className="parameter-group config-economy-population">
+          <legend>Hypothèse économique globale</legend>
+          <div className="form-grid form-grid--two">
+            <label className="form-field">
+              <span>Population dans l’économie — % de la population totale</span>
+              <input type="number" min="0" max="100" step="0.1" value={settings.population_in_economy_pct} onChange={(e) => setSettings((current) => ({ ...current, population_in_economy_pct: e.target.value }))} />
+              <small>Part de la population supposée investie dans l’économie. Ce multiplicateur s’applique à tous les scénarios avant leur répartition par branche.</small>
+            </label>
+          </div>
+        </fieldset>
+      </section>
+      <section className="settings-section config-parameter-section" aria-labelledby="config-pillars-title">
+        <h3 className="settings-section__title config-parameter-section__title" id="config-pillars-title">Piliers par défaut</h3>
+        <p className="field-note settings-section__note">Ces bonus sont proposés par défaut pour les pays qui n'ont pas de réglage personnel des piliers. Chaque bonus possède une seule case : il peut être sélectionné une fois au maximum, tandis que des bonus différents d'une même branche peuvent se cumuler (par exemple Industrie I + Industrie II). Pour chaque pays, les bonus retenus sont adaptés à ses piliers réellement disponibles, du moins coûteux au plus coûteux.</p>
+        <fieldset className="parameter-group">
+          <legend>Piliers secondaires — {defaultIndustryPillarsOccupied} / 7 occupés</legend>
+          <div className="form-grid form-grid--three">
+            {defaultIndustryPillarBonuses.map((bonus) => {
+              const checked = Number(settings[bonus.key]) > 0
+              const canToggle = checked || maxDefaultPillarCount(bonus.key) > 0
+              return <div className="form-field" key={bonus.key}>
+                <span>{bonus.label} · +{bonus.bonus} %</span>
+                <div className="checkbox-row">
+                  <label className="form-field--checkbox">
+                    <input type="checkbox" aria-label={bonus.label} checked={checked} disabled={!canToggle} onChange={(event) => toggleDefaultPillarBonus(bonus.key, event.target.checked)} />
+                    <span>{checked ? 'Sélectionné' : 'Sélectionner'}</span>
+                  </label>
+                </div>
+                <small>Consomme {bonus.cost} pilier{bonus.cost > 1 ? 's' : ''} secondaire{bonus.cost > 1 ? 's' : ''}.</small>
+              </div>
+            })}
+          </div>
+        </fieldset>
+        <fieldset className="parameter-group">
+          <legend>Piliers supérieurs — {defaultCommercePillarsOccupied} / 9 occupés</legend>
+          <div className="form-grid form-grid--two">
+            {defaultCommercePillarBonuses.map((bonus) => {
+              const checked = Number(settings[bonus.key]) > 0
+              const canToggle = checked || maxDefaultPillarCount(bonus.key) > 0
+              return <div className="form-field" key={bonus.key}>
+                <span>{bonus.label} · +{bonus.bonus} %</span>
+                <div className="checkbox-row">
+                  <label className="form-field--checkbox">
+                    <input type="checkbox" aria-label={bonus.label} checked={checked} disabled={!canToggle} onChange={(event) => toggleDefaultPillarBonus(bonus.key, event.target.checked)} />
+                    <span>{checked ? 'Sélectionné' : 'Sélectionner'}</span>
+                  </label>
+                </div>
+                <small>Consomme {bonus.cost} pilier{bonus.cost > 1 ? 's' : ''} supérieur{bonus.cost > 1 ? 's' : ''}.</small>
+              </div>
+            })}
+          </div>
+        </fieldset>
+      </section>
+      <section className="settings-section config-parameter-section" aria-labelledby="config-laws-title">
+        <h3 className="settings-section__title config-parameter-section__title" id="config-laws-title">Lois</h3>
         <fieldset className="parameter-group">
           <legend>Multiplicateurs des lois</legend>
           <div className="form-grid form-grid--three">
@@ -261,8 +380,26 @@ export default function ConfigPage() {
         </fieldset>
       </section>
 
-      <section className="config-parameter-section" aria-labelledby="config-other-title">
-        <h3 className="config-parameter-section__title" id="config-other-title">Autres paramètres</h3>
+      <section className="settings-section config-parameter-section" aria-labelledby="config-happiness-title">
+        <h3 className="settings-section__title config-parameter-section__title" id="config-happiness-title">Trigger bonheur</h3>
+        <fieldset className="parameter-group">
+          <legend>Signalement du bonheur faible</legend>
+          <div className="form-grid form-grid--two">
+            <label className="form-field form-field--checkbox">
+              <span>Activer le trigger bonheur</span>
+              <div className="checkbox-row">
+                <input type="checkbox" checked={settings.happiness_trigger_enabled} onChange={(event) => setSettings((current) => ({ ...current, happiness_trigger_enabled: event.target.checked }))} />
+                <strong>{settings.happiness_trigger_enabled ? 'Activé' : 'Désactivé'}</strong>
+              </div>
+              <small>Ajoute le marqueur « Bonheur faible » aux joueurs sous le seuil dans les classements et les détails.</small>
+            </label>
+            <label className="form-field"><span>Seuil de bonheur (%)</span><input type="number" min="0" max="100" step="0.1" value={settings.happiness_trigger_threshold} onChange={(event) => setSettings((current) => ({ ...current, happiness_trigger_threshold: event.target.value }))} /><small>Valeur par défaut : 80. Un joueur à exactement 80 n'est pas signalé.</small></label>
+          </div>
+        </fieldset>
+      </section>
+
+      <section className="settings-section config-parameter-section" aria-labelledby="config-other-title">
+        <h3 className="settings-section__title config-parameter-section__title" id="config-other-title">Autres paramètres</h3>
         <fieldset className="parameter-group">
           <legend>Budget et financement</legend>
           <div className="form-grid form-grid--two">
@@ -277,7 +414,7 @@ export default function ConfigPage() {
           </div>
         </fieldset>
       </section>
-      <div className="form-actions"><button className="primary-button" type="button" disabled={busy || !zonePercentagesValid || !populationInEconomyValid} onClick={() => void saveSettings()}><Save size={16} /> Enregistrer les hypothèses</button></div>
+      <div className="form-actions"><button className="primary-button" type="button" disabled={busy || !zonePercentagesValid || !populationInEconomyValid || !happinessThresholdValid || defaultIndustryPillarsOccupied > 7 || defaultCommercePillarsOccupied > 9} onClick={() => void saveSettings()}><Save size={16} /> Enregistrer les hypothèses</button></div>
     </section>
 
     <section className="panel page-panel">
@@ -354,6 +491,6 @@ export default function ConfigPage() {
       </form>
     </section>
     {error && <p className="notice notice--error" role="alert">{error}</p>}{success && <p className="notice notice--success" role="status">{success}</p>}
-    <p className="page-footnote">Les hypothèses et scénarios sont privés à ton compte. Les six scénarios de référence couvrent Agriculture, Industrie, Commerce, Agro-industrie, Guerre et Agro-industrie militarisée. Chaque répartition est exprimée en pourcentage de la population investie en économie ; le multiplicateur global « Population dans l’économie » détermine la part de la population totale prise en compte. Le scénario personnalisé constitue une possibilité supplémentaire et répartit également 100 % de cette population entre agriculture, industrie et commerce.</p>
+    <p className="page-footnote">Les hypothèses et scénarios sont privés à ton compte. Les six scénarios de référence couvrent Agriculture, Industrie, Commerce, Agro-industrie, Industrie commerciale et Agro-industrie militarisée. Chaque répartition est exprimée en pourcentage de la population investie en économie ; le multiplicateur global « Population dans l’économie » détermine la part de la population totale prise en compte. Le scénario personnalisé constitue une possibilité supplémentaire et répartit également 100 % de cette population entre agriculture, industrie et commerce.</p>
   </div>
 }

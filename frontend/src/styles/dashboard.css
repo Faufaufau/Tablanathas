@@ -250,11 +250,11 @@
   gap: clamp(2px, .45vw, 8px);
   overflow: hidden;
   padding: clamp(3px, .9vw, 14px);
-  border: 1px solid rgba(10, 17, 24, .75);
+  border: 1px solid rgba(0, 0, 0, .52);
   border-radius: 1px;
   color: #fff;
   text-align: center;
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
+  box-shadow: none;
 }
 .world-resource-tile > span {
   display: block;
@@ -270,16 +270,16 @@
   color: #fff;
   max-width: 100%;
   font-size: .78rem;
-  font-weight: 750;
-  line-height: 1;
+  font-weight: 400;
+  line-height: 1.05;
   text-shadow: 0 1px 2px rgba(0,0,0,.35);
 }
 .world-tile-value {
   color: rgba(255,255,255,.98);
   max-width: 100%;
   font-size: .68rem;
-  font-weight: 700;
-  line-height: 1;
+  font-weight: 400;
+  line-height: 1.05;
   font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 2px rgba(0,0,0,.35);
 }
@@ -287,8 +287,8 @@
   color: rgba(255,255,255,.96);
   max-width: 100%;
   font-size: .64rem;
-  font-weight: 650;
-  line-height: 1;
+  font-weight: 400;
+  line-height: 1.05;
   font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 2px rgba(0,0,0,.35);
 }
@@ -387,13 +387,121 @@
   .world-ranking-table th, .world-ranking-table td { padding: 8px 5px; font-size: .76rem; }
   .world-ranking-kind { padding: .15rem .3rem; font-size: .62rem; }
 }
-.world-war-source--expedition { color: #f7dfa7; background: rgba(229, 180, 92, .2); border: 1px solid rgba(229, 180, 92, .3); }
 .world-war-source--snapshot { color: #c5cfda; background: rgba(146, 160, 178, .16); border: 1px solid rgba(146, 160, 178, .24); }
 
-.world-expedition-balances { margin-top: 1rem; padding-top: .85rem; border-top: 1px solid rgba(148, 163, 184, .18); }
-.world-expedition-balances h4 { margin: 0 0 .65rem; color: var(--text-primary, #e8edf7); font-size: .88rem; }
-.world-expedition-balances__list { display: flex; flex-wrap: wrap; gap: .55rem; }
-.world-expedition-balances__item { display: grid; grid-template-columns: minmax(120px, auto) auto; gap: .15rem .7rem; align-items: baseline; padding: .55rem .7rem; border: 1px solid rgba(148, 163, 184, .2); border-radius: 8px; background: rgba(148, 163, 184, .045); }
-.world-expedition-balances__item span { color: var(--text-secondary, #b9c4d8); font-size: .76rem; }
-.world-expedition-balances__item strong { color: var(--text-primary, #e8edf7); font-size: .82rem; font-variant-numeric: tabular-nums; }
-.world-expedition-balances__item small { grid-column: 1 / -1; color: var(--text-muted, #8e9bb3); font-size: .66rem; }
+
+
+/* Signal personnel : bonheur inférieur au seuil configuré. */
+.player-name__content { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .45rem .55rem; min-width: 0; }
+.player-name__content .player-link { min-width: 0; }
+.happiness-flag { display: inline-flex; align-items: center; width: fit-content; padding: .18rem .42rem; color: #ffd89a; background: rgba(191, 123, 43, .16); border: 1px solid rgba(220, 159, 82, .35); border-radius: 5px; font-size: .66rem; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+
+/* Historique des créations et changements d'alliance. */
+.world-alliance-event { display: inline-flex; align-items: center; padding: .2rem .48rem; border-radius: 5px; font-size: .7rem; font-weight: 700; white-space: nowrap; }
+.world-alliance-event--departure { color: #ffc0a8; background: rgba(190, 83, 61, .16); border: 1px solid rgba(210, 115, 91, .3); }
+.world-alliance-event--arrival { color: #aee8c8; background: rgba(56, 151, 104, .16); border: 1px solid rgba(86, 184, 133, .3); }
+.world-alliance-event--creation { color: #c9c0ff; background: rgba(118, 101, 193, .18); border: 1px solid rgba(145, 128, 218, .32); }
+.world-alliance-path { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
+.world-alliance-path > span:first-child { color: #a0abc0; }
+.world-alliance-path > span[aria-hidden="true"] { color: #71819d; }
+.world-alliance-path strong { color: #dce5f6; }
+.world-alliance-tracking-table { min-width: 850px; }
+
+.admin-snapshot-status { display: grid; gap: 16px; padding: 0 var(--content-gutter) 18px; }
+.admin-snapshot-status__main { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem .8rem; }
+.admin-snapshot-status__main > strong { color: var(--color-text-strong); }
+.admin-snapshot-status__main > span:last-child { color: var(--color-text-muted); font-size: .78rem; }
+.admin-snapshot-status__stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.admin-snapshot-status__stats > div { display: grid; gap: 5px; padding: 12px 14px; background: rgba(16, 26, 44, .6); border: 1px solid var(--color-border); border-radius: var(--radius-medium); }
+.admin-snapshot-status__stats span { color: var(--color-text-muted); font-size: .75rem; }
+.admin-snapshot-status__stats strong { color: var(--color-text-strong); font-size: .9rem; overflow-wrap: anywhere; }
+.admin-snapshot-actions { padding: 0 var(--content-gutter); }
+@media (max-width: 650px) { .admin-snapshot-status__stats { grid-template-columns: 1fr; } }
+
+.world-movement-classification { display: block; margin-top: .22rem; color: #93a2b9; font-size: .65rem; line-height: 1.3; }
+
+/* v4.3.42 — la répartition stratégique retrouve une hauteur strictement limitée au viewport. */
+/* La section occupe l'écran ; le treemap absorbe uniquement l'espace restant après le titre,
+   les filtres et la légende. Cela évite d'additionner plusieurs hauteurs indépendantes. */
+.world-section--resource-distribution {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.world-section--resource-distribution > .panel-header,
+.world-section--resource-distribution > .world-controls,
+.world-section--resource-distribution > .world-treemap-legend {
+  flex: 0 0 auto;
+}
+.world-section--resource-distribution > .world-controls {
+  margin-bottom: .65rem;
+}
+.world-section--resource-distribution > .world-treemap {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  /* Le panel applique déjà une marge horizontale aux enfants hors en-tête.
+     width:100% ajoutait cette marge à la largeur du conteneur et faisait
+     dépasser le treemap, qui était ensuite rogné par overflow:hidden.
+     En flex-column, width:auto + stretch remplit exactement l'espace restant. */
+  width: auto;
+  max-width: 100%;
+  align-self: stretch;
+  box-sizing: border-box;
+  height: auto;
+  max-height: none;
+}
+.world-section--resource-distribution > .world-treemap-legend {
+  min-width: 0;
+  margin-top: .65rem;
+  margin-bottom: .65rem;
+  line-height: 1.45;
+}
+
+/* Le nom reste visible même dans les petites tuiles ; seules les données secondaires disparaissent. */
+.world-resource-tile--tiny .world-tile-name {
+  display: block;
+  max-width: 100%;
+  font-weight: 400;
+}
+
+@media (max-width: 600px) {
+  .world-section--resource-distribution > .world-controls {
+    gap: .55rem;
+    margin-bottom: .4rem;
+  }
+  .world-section--resource-distribution > .world-treemap-legend {
+    align-items: flex-start;
+    flex-direction: column;
+    margin-top: .4rem;
+    margin-bottom: .4rem;
+    font-size: .76rem;
+  }
+}
+
+@media (max-height: 620px) {
+  .world-section--resource-distribution > .panel-header {
+    padding-top: 10px;
+    padding-bottom: 8px;
+  }
+  .world-section--resource-distribution > .panel-header h2 { font-size: 1.15rem; }
+  .world-section--resource-distribution > .panel-header p:not(.eyebrow) { margin-bottom: 0; font-size: .76rem; }
+  .world-section--resource-distribution > .world-controls { margin-bottom: .3rem; }
+  .world-section--resource-distribution > .world-treemap-legend { margin-block: .3rem; }
+}
+
+/* Niveaux technologiques supérieurs et potentiel économique dans les classements. */
+.ranking-tier--default { color: var(--color-text-muted); font-weight: 400; }
+.ranking-tier--green { color: #29E34E; font-weight: 400; }
+.ranking-tier--yellow { color: #FFE02E; font-weight: 400; }
+.ranking-tier--red { color: #FF1E1E; }
+.ranking-tier--white { color: #FFFFFF; }
+.ranking-tier--bold { font-weight: 700; }
+.ranking-level-max { color: #00A0CE; font-weight: 700; }

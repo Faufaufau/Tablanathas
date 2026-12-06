@@ -1,10 +1,33 @@
 import { query } from "../db.js";
 import { getUserConfig } from "./config.repository.js";
 
-async function getDashboardRows(userId: string, gameTurn?: number, allTurns = false, playerIdFilter?: number, scenarioIdFilter?: string): Promise<Record<string, any>[]> {
-  // Initialise le scénario et les hypothèses privés si l'utilisateur n'a encore jamais ouvert Config.
-  await getUserConfig(userId);
-  const rows = await query<Record<string, any>>(`
+function normalizeEconomicScenarioLabel(value: unknown): string | null {
+  const label = typeof value === "string" ? value.trim() : "";
+  if (!label) return null;
+  if (/^Guerre(?:\s*\(.*\))?$/i.test(label) || /^Complexe militaro-industriel$/i.test(label)) {
+    return "Industrie commerciale (Industrie + Commerce)";
+  }
+  return label
+    .replace(/\s*\+\s*Complexe militaro-industriel/giu, "")
+    .replace(/\s+Complexe militaro-industriel/giu, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\(\s*\)/g, "")
+    .trim() || null;
+}
+
+export async function getDashboardRows(
+  userId: string,
+  gameTurn?: number,
+  allTurns = false,
+  playerIdFilter?: number,
+  scenarioIdFilter?: string,
+  queryExecutor: typeof query = query,
+): Promise<Record<string, any>[]> {
+  // Le client transmet le scénario déjà chargé par Config. Dans ce cas, ne pas
+  // relancer getUserConfig() : cette fonction ouvre une transaction et prend
+  // un verrou FOR UPDATE qui n'apporte rien à une simple lecture du dashboard.
+  if (!scenarioIdFilter) await getUserConfig(userId);
+  const rows = await queryExecutor<Record<string, any>>(`
     WITH selected_scenario AS (
       SELECT s.scenario_id, s.game_id,
              p.mixed_agriculture_industry_agriculture_population_pct,
@@ -31,6 +54,15 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
                st.wonder_score, st.military_victories, st.military_defeats
              ), 0)::numeric AS calc_estimated_tech_sup_level,
              st.happiness AS player_happiness,
+             st.land_size AS player_land_size,
+             LOWER(BTRIM(COALESCE(st.wonder_type, ''))) AS calc_wonder_type,
+             LOWER(BTRIM(COALESCE(st.wonder_type, ''))) = 'e#' AS calc_ultimate_economic_wonder_enabled,
+             LOWER(BTRIM(COALESCE(st.wonder_type, ''))) = 'h#' AS calc_ultimate_humanist_wonder_enabled,
+             LOWER(BTRIM(COALESCE(st.wonder_type, ''))) = 'g#' AS calc_ultimate_warrior_wonder_enabled,
+             CASE WHEN LOWER(BTRIM(COALESCE(st.wonder_type, ''))) = 'g#'
+               THEN 66.25::numeric ELSE 132.5::numeric END AS calc_soldier_material_divisor,
+             COALESCE(settings.happiness_trigger_enabled, true) AS happiness_trigger_enabled,
+             COALESCE(settings.happiness_trigger_threshold, 80)::numeric AS happiness_trigger_threshold,
              GREATEST(CASE WHEN st.habitable_regions IS NOT NULL
                THEN FLOOR(GREATEST(st.habitable_regions::numeric, 0) / 20000)
                ELSE GREATEST(COALESCE(d.total_zones, 0)::numeric, 0)
@@ -39,7 +71,7 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
              COALESCE(ps.habitable_zones_pct, settings.default_habitable_zones_pct, 40)::numeric AS calc_habitable_zones_pct,
              COALESCE(ps.industrial_zones_pct, settings.default_industrial_zones_pct, 20)::numeric AS calc_industrial_zones_pct,
              COALESCE(ps.commercial_zones_pct, settings.default_commercial_zones_pct, 30)::numeric AS calc_commercial_zones_pct,
-             COALESCE(settings.population_in_economy_pct, 80)::numeric AS calc_population_in_economy_pct,
+             COALESCE(ps.population_in_economy_pct, settings.population_in_economy_pct, 80)::numeric AS calc_population_in_economy_pct,
              COALESCE(ps.budget_200_enabled, settings.default_budget_200_enabled, false) AS calc_budget_200_enabled,
              COALESCE(ps.dense_residential_zones_enabled, settings.default_dense_residential_zones_enabled, true) AS calc_dense_residential_zones_enabled,
              COALESCE(ps.social_integration_pact_enabled, settings.default_social_integration_pact_enabled, false) AS calc_social_integration_pact_enabled,
@@ -49,6 +81,20 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
              COALESCE(ps.tech_sup_cohesion_level, 0)::numeric AS calc_tech_sup_cohesion_level,
              COALESCE(ps.tech_sup_productivity_level, 0)::numeric AS calc_tech_sup_productivity_level,
              COALESCE(ps.tech_sup_profit_level, 0)::numeric AS calc_tech_sup_profit_level,
+             pillars_stage3.industry_i::numeric AS calc_industry_pillar_bonus_i_count,
+             pillars_stage2.industry_ii::numeric AS calc_industry_pillar_bonus_ii_count,
+             pillars_stage3.industry_iii::numeric AS calc_industry_pillar_bonus_iii_count,
+             pillars_stage3.commerce_i::numeric AS calc_commerce_pillar_bonus_i_count,
+             pillars_stage2.commerce_ii::numeric AS calc_commerce_pillar_bonus_ii_count,
+             (0.10::numeric
+               + 0.30::numeric * pillars_stage3.industry_i
+               + 0.60::numeric * pillars_stage2.industry_ii
+               + 0.90::numeric * pillars_stage3.industry_iii
+             ) AS calc_industry_revenue_multiplier,
+             (0.10::numeric
+               + 0.45::numeric * pillars_stage3.commerce_i
+               + 0.90::numeric * pillars_stage2.commerce_ii
+             ) AS calc_commerce_revenue_multiplier,
              (1 + COALESCE(ps.tech_sup_cohesion_level, 0)::numeric / 100) AS calc_cohesion_population_multiplier,
              (1 + 1.5 * COALESCE(ps.tech_sup_productivity_level, 0)::numeric / 100) AS calc_industry_productivity_multiplier,
              (1 + COALESCE(ps.tech_sup_profit_level, 0)::numeric / 25) AS calc_commerce_profit_multiplier,
@@ -95,6 +141,53 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
        AND ps.game_id = d.game_id AND ps.player_id = d.player_id
       LEFT JOIN public.player_turn_state st
         ON st.player_id = d.player_id AND st.game_id = d.game_id AND st.game_turn = d.game_turn
+      LEFT JOIN LATERAL (
+        SELECT capacities.secondary_capacity,
+               capacities.higher_capacity,
+               CASE WHEN COALESCE(ps.pillar_bonuses_customized, false)
+                 THEN LEAST(1::numeric, COALESCE(ps.industry_pillar_bonus_i_count, 0)::numeric)
+                 ELSE LEAST(1::numeric, COALESCE(settings.default_industry_pillar_bonus_i_count, 1)::numeric, capacities.secondary_capacity)
+               END AS industry_i,
+               CASE WHEN COALESCE(ps.pillar_bonuses_customized, false)
+                 THEN LEAST(1::numeric, COALESCE(ps.commerce_pillar_bonus_i_count, 0)::numeric)
+                 ELSE LEAST(1::numeric, COALESCE(settings.default_commerce_pillar_bonus_i_count, 1)::numeric, capacities.higher_capacity)
+               END AS commerce_i
+        FROM (
+          SELECT
+            ROUND(LEAST(1::numeric, GREATEST(0::numeric, COALESCE(st.education_secondary_ratio, st.education_secondary_pct / 100, 0)::numeric)) * 7)::numeric AS secondary_capacity,
+            ROUND(LEAST(1::numeric, GREATEST(0::numeric, COALESCE(st.education_higher_ratio, st.education_higher_pct / 100, 0)::numeric)) * 9)::numeric AS higher_capacity
+        ) capacities
+      ) pillars_stage1 ON true
+      LEFT JOIN LATERAL (
+        SELECT pillars_stage1.*,
+               CASE WHEN COALESCE(ps.pillar_bonuses_customized, false)
+                 THEN LEAST(1::numeric, COALESCE(ps.industry_pillar_bonus_ii_count, 0)::numeric)
+                 ELSE LEAST(
+                   1::numeric,
+                   COALESCE(settings.default_industry_pillar_bonus_ii_count, 1)::numeric,
+                   FLOOR(GREATEST(pillars_stage1.secondary_capacity - pillars_stage1.industry_i, 0) / 2)
+                 )
+               END AS industry_ii,
+               CASE WHEN COALESCE(ps.pillar_bonuses_customized, false)
+                 THEN LEAST(1::numeric, COALESCE(ps.commerce_pillar_bonus_ii_count, 0)::numeric)
+                 ELSE LEAST(
+                   1::numeric,
+                   COALESCE(settings.default_commerce_pillar_bonus_ii_count, 1)::numeric,
+                   FLOOR(GREATEST(pillars_stage1.higher_capacity - pillars_stage1.commerce_i, 0) / 2)
+                 )
+               END AS commerce_ii
+      ) pillars_stage2 ON true
+      LEFT JOIN LATERAL (
+        SELECT pillars_stage2.*,
+               CASE WHEN COALESCE(ps.pillar_bonuses_customized, false)
+                 THEN LEAST(1::numeric, COALESCE(ps.industry_pillar_bonus_iii_count, 0)::numeric)
+                 ELSE LEAST(
+                   1::numeric,
+                   COALESCE(settings.default_industry_pillar_bonus_iii_count, 1)::numeric,
+                   FLOOR(GREATEST(pillars_stage2.secondary_capacity - pillars_stage2.industry_i - 2 * pillars_stage2.industry_ii, 0) / 3)
+                 )
+               END AS industry_iii
+      ) pillars_stage3 ON true
     ), base_habitable AS (
       SELECT b.*,
              LEAST(
@@ -154,15 +247,22 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
              ) AS calc_agriculture_net_per_capita,
              b.industry_gross_per_capita * b.calc_industry_commerce_gross_multiplier AS calc_industry_gross_per_capita,
              b.commerce_gross_per_capita * b.calc_industry_commerce_gross_multiplier AS calc_commerce_gross_per_capita,
-             b.industry_net_per_capita * b.calc_industry_commerce_gross_multiplier AS calc_industry_net_per_capita,
-             b.commerce_net_per_capita * b.calc_industry_commerce_gross_multiplier
+             ROUND(
+               b.industry_gross_per_capita * b.calc_industry_revenue_multiplier * b.economic_wonder_multiplier
+             ) * b.calc_industry_commerce_gross_multiplier AS calc_industry_net_per_capita,
+             ROUND(
+               b.commerce_gross_per_capita * b.calc_commerce_revenue_multiplier * b.economic_wonder_multiplier
+             ) * b.calc_industry_commerce_gross_multiplier
                * b.calc_commerce_profit_multiplier AS calc_commerce_net_per_capita,
              (5000000 + b.gmh_multiplier * b.calc_habitable_zones * 18000000
                 * (1 + CASE WHEN b.calc_dense_residential_zones_enabled THEN 0.2::numeric ELSE 0::numeric END
                      + CASE WHEN b.calc_social_integration_pact_enabled THEN 0.2::numeric ELSE 0::numeric END))
-               * b.calc_cohesion_population_multiplier AS calc_population_floor,
-             (20000000 + b.calc_industrial_zones * 20000000 * b.calc_industrial_housing_multiplier) AS calc_industrial_population_cap,
-             (5000000 + b.calc_commercial_zones * 30000000) AS calc_commercial_population_cap
+               * b.calc_cohesion_population_multiplier
+               * CASE WHEN b.calc_ultimate_humanist_wonder_enabled THEN 1.4::numeric ELSE 1.0::numeric END AS calc_population_floor,
+             (20000000 + b.calc_industrial_zones * 20000000 * b.calc_industrial_housing_multiplier
+               * CASE WHEN b.calc_ultimate_economic_wonder_enabled THEN 2.0::numeric ELSE 1.0::numeric END) AS calc_industrial_population_cap,
+             (5000000 + b.calc_commercial_zones * 30000000
+               * CASE WHEN b.calc_ultimate_economic_wonder_enabled THEN 2.0::numeric ELSE 1.0::numeric END) AS calc_commercial_population_cap
       FROM base b
     ), production_metrics AS (
       SELECT e.*,
@@ -201,11 +301,11 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
                        0
                      )) / 3) / 1000000::numeric,
                  0
-               ) / 132.5::numeric,
+               ) / e.calc_soldier_material_divisor,
                1 / 1.3::numeric
              ))::numeric AS calc_industry_material_soldier_equivalent,
              FLOOR(1000000::numeric * POWER(
-               GREATEST((400 + 5 * 400) * (1 + e.calc_industrial_zones), 0) / 132.5::numeric,
+               GREATEST((400 + 5 * 400) * (1 + e.calc_industrial_zones), 0) / e.calc_soldier_material_divisor,
                1 / 1.3::numeric
              ))::numeric AS calc_industrial_reserve_max_soldiers
       FROM economics e
@@ -304,8 +404,8 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
              END AS calc_profitability_10_turns,
              CASE
                WHEN p.custom_scenario_enabled AND p.calc_custom_scenario_billion = p.calc_max_economic_potential_billion THEN p.custom_scenario_name
-               WHEN p.calc_war_billion = p.calc_max_economic_potential_billion THEN 'Guerre (Industrie + Commerce + Complexe militaro-industriel)'
-               WHEN p.calc_militarized_agro_industry_billion = p.calc_max_economic_potential_billion THEN 'Agro-industrie militarisée (Agriculture + Industrie + Complexe militaro-industriel)'
+               WHEN p.calc_war_billion = p.calc_max_economic_potential_billion THEN 'Industrie commerciale (Industrie + Commerce)'
+               WHEN p.calc_militarized_agro_industry_billion = p.calc_max_economic_potential_billion THEN 'Agro-industrie militarisée (Agriculture + Industrie)'
                WHEN p.calc_commerce_scenario_billion = p.calc_max_economic_potential_billion THEN 'Commerce'
                WHEN p.calc_mixed_agriculture_industry_billion = p.calc_max_economic_potential_billion THEN 'Agro-industrie (Agriculture + Industrie)'
                WHEN p.calc_industry_scenario_billion = p.calc_max_economic_potential_billion THEN 'Industrie'
@@ -348,6 +448,13 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
       calc_tech_sup_cohesion_level,
       calc_tech_sup_productivity_level,
       calc_tech_sup_profit_level,
+      calc_industry_pillar_bonus_i_count,
+      calc_industry_pillar_bonus_ii_count,
+      calc_industry_pillar_bonus_iii_count,
+      calc_commerce_pillar_bonus_i_count,
+      calc_commerce_pillar_bonus_ii_count,
+      calc_industry_revenue_multiplier,
+      calc_commerce_revenue_multiplier,
       calc_cohesion_population_multiplier,
       calc_industry_productivity_multiplier,
       calc_commerce_profit_multiplier,
@@ -385,6 +492,11 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
       calc_industry_net_per_capita,
       calc_commerce_net_per_capita,
       calc_population_floor,
+      calc_wonder_type,
+      calc_ultimate_economic_wonder_enabled,
+      calc_ultimate_humanist_wonder_enabled,
+      calc_ultimate_warrior_wonder_enabled,
+      calc_soldier_material_divisor,
       calc_industrial_population_cap,
       calc_commercial_population_cap,
       calc_custom_scenario_billion,
@@ -431,6 +543,11 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
       current_game_turn: row.current_game_turn,
       player_id: row.player_id,
       player_name: row.player_name,
+      wonder_type: calc_wonder_type || null,
+      ultimate_economic_wonder_enabled: calc_ultimate_economic_wonder_enabled,
+      ultimate_humanist_wonder_enabled: calc_ultimate_humanist_wonder_enabled,
+      ultimate_warrior_wonder_enabled: calc_ultimate_warrior_wonder_enabled,
+      soldier_material_divisor: calc_soldier_material_divisor,
       total_zones: calc_total_zones,
       scenario_id: calc_scenario_id,
       total_tech_points: calc_total_tech_points,
@@ -459,6 +576,13 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
       tech_sup_cohesion_level: calc_tech_sup_cohesion_level,
       tech_sup_productivity_level: calc_tech_sup_productivity_level,
       tech_sup_profit_level: calc_tech_sup_profit_level,
+      industry_pillar_bonus_i_count: calc_industry_pillar_bonus_i_count,
+      industry_pillar_bonus_ii_count: calc_industry_pillar_bonus_ii_count,
+      industry_pillar_bonus_iii_count: calc_industry_pillar_bonus_iii_count,
+      commerce_pillar_bonus_i_count: calc_commerce_pillar_bonus_i_count,
+      commerce_pillar_bonus_ii_count: calc_commerce_pillar_bonus_ii_count,
+      industry_revenue_multiplier: calc_industry_revenue_multiplier,
+      commerce_revenue_multiplier: calc_commerce_revenue_multiplier,
       cohesion_population_multiplier: calc_cohesion_population_multiplier,
       industry_productivity_multiplier: calc_industry_productivity_multiplier,
       commerce_profit_multiplier: calc_commerce_profit_multiplier,
@@ -516,7 +640,7 @@ async function getDashboardRows(userId: string, gameTurn?: number, allTurns = fa
       profitability_10_turns: calc_profitability_10_turns,
       profitability_10_turn_rank: calc_profitability_10_turn_rank,
       economic_potential_rank: calc_economic_potential_rank,
-      economic_best_scenario: calc_economic_best_scenario,
+      economic_best_scenario: normalizeEconomicScenarioLabel(calc_economic_best_scenario),
       research_budget_estimate_billion: snapshot_research_budget_estimate_billion ?? calc_research_budget_estimate_billion,
     };
   });
@@ -530,16 +654,30 @@ export async function getCurrentDashboard(userId: string, gameTurn?: number, sce
 
 
 export async function getAvailableDashboardTurns(userId: string) {
-  // Créé le scénario par défaut pour les nouveaux utilisateurs avant de lister leurs tours.
-  await getUserConfig(userId);
+  // Cette route n'a besoin que des tours bruts. Passer par v_player_dashboard
+  // recalculait toute la vue économique pour chaque pays, alors qu'aucune de
+  // ces métriques n'est utilisée pour construire la liste des tours.
   const rows = await query<{ current_turn: number | string | null; available_turns: Array<number | string> | null }>(
-    `SELECT
-       MAX(g.current_turn) AS current_turn,
-       COALESCE(ARRAY_AGG(DISTINCT d.game_turn ORDER BY d.game_turn DESC), ARRAY[]::integer[]) AS available_turns
-     FROM public.user_scenarios s
-     JOIN public.v_player_dashboard d ON d.game_id = s.game_id
-     JOIN public.games g ON g.game_id = d.game_id
-     WHERE s.user_id = $1 AND s.is_default = true`,
+    `WITH selected_game AS (
+       SELECT COALESCE(
+         (SELECT game_id FROM public.user_scenarios
+          WHERE user_id = $1 AND is_default = true LIMIT 1),
+         (SELECT game_id FROM public.user_scenarios
+          WHERE user_id = $1 ORDER BY scenario_id LIMIT 1),
+         (SELECT game_id FROM public.anathas_game_state WHERE singleton = true),
+         (SELECT game_id FROM public.games ORDER BY game_id LIMIT 1)
+       ) AS game_id
+     )
+     SELECT MAX(g.current_turn) AS current_turn,
+            COALESCE(
+              ARRAY_AGG(DISTINCT s.game_turn ORDER BY s.game_turn DESC)
+                FILTER (WHERE s.game_turn IS NOT NULL),
+              ARRAY[]::integer[]
+            ) AS available_turns
+     FROM selected_game selected
+     LEFT JOIN public.games g ON g.game_id = selected.game_id
+     LEFT JOIN public.player_turn_state s ON s.game_id = selected.game_id
+     GROUP BY g.current_turn`,
     [userId],
   );
   return {
@@ -557,112 +695,135 @@ export async function getEconomicRanking(userId: string) {
 }
 
 export async function getPlayers() {
+  // Annuaire destiné au sélecteur de la page Détails : pas de calcul économique,
+  // seulement les champs utiles au menu et au badge de bonheur.
   return query(`
-    SELECT
-      player_id,
-      player_name,
-      external_player_id,
-      created_at,
-      updated_at
-    FROM players
-    ORDER BY player_name
+    SELECT p.player_id::text AS player_id,
+           p.player_name,
+           COALESCE(g.current_turn, latest.game_turn, 0)::integer AS current_game_turn,
+           latest.happiness AS player_happiness
+    FROM public.players p
+    LEFT JOIN LATERAL (
+      SELECT pts.game_id, pts.game_turn, pts.happiness
+      FROM public.player_turn_state pts
+      WHERE pts.player_id = p.player_id
+      ORDER BY pts.game_turn DESC
+      LIMIT 1
+    ) latest ON true
+    LEFT JOIN public.games g ON g.game_id = latest.game_id
+    ORDER BY p.player_name
   `);
 }
 
-export async function getPlayerHistory(userId: string, playerId: number, scenarioId?: string) {
-  // Le dashboard historique est recalculé avec le scénario choisi dans Détails
-  // (ou le scénario par défaut si aucun identifiant n'est fourni).
-  if (scenarioId) {
-    const access = await query<{ scenario_id: string }>(
-      `SELECT scenario_id FROM public.user_scenarios WHERE scenario_id = $1 AND user_id = $2 LIMIT 1`,
-      [scenarioId, userId],
-    );
-    if (!access.length) throw Object.assign(new Error("Scénario introuvable pour cet utilisateur."), { statusCode: 403 });
-  }
-  // Le classement historique du progrès technologique doit comparer le joueur à
-  // tous les pays du même tour. On récupère donc les lignes personnalisées du
-  // scénario pour tous les joueurs, puis on conserve ici les lignes du joueur demandé.
-  const allPersonalizedRows = await getDashboardRows(userId, undefined, true, undefined, scenarioId);
-  const personalizedByTurn = new Map(allPersonalizedRows
-    .filter((row) => String(row.player_id) === String(playerId))
-    .map((row) => [`${String(row.game_id)}:${String(row.game_turn)}`, row]));
+export async function buildPlayerHistoriesForTurn(
+  userId: string,
+  scenarioId: string,
+  gameId: string,
+  gameTurn: number,
+  queryExecutor: typeof query = query,
+): Promise<Map<string, Record<string, any>>> {
+  // La vue personnalisée calcule déjà les métriques et les rangs de tous les pays
+  // pour ce tour. Réutiliser ces lignes évite de reparcourir v_player_history.
+  const personalizedRows = await getDashboardRows(
+    userId,
+    gameTurn,
+    false,
+    undefined,
+    scenarioId,
+    queryExecutor,
+  );
+  const progressScores = personalizedRows
+    .map((row) => ({ playerId: String(row.player_id), score: Number(row.tech_progress_score) }))
+    .filter((entry) => Number.isFinite(entry.score))
+    .sort((a, b) => b.score - a.score);
+  const progressRanksByPlayer = new Map<string, number>();
+  let rank = 0;
+  let previousScore: number | null = null;
+  progressScores.forEach((entry, index) => {
+    if (index === 0 || entry.score !== previousScore) rank = index + 1;
+    progressRanksByPlayer.set(entry.playerId, rank);
+    previousScore = entry.score;
+  });
 
-  const progressByTurn = new Map<string, Array<{ playerId: string; score: number }>>();
-  for (const row of allPersonalizedRows) {
-    const score = Number(row.tech_progress_score);
-    if (!Number.isFinite(score)) continue;
-    const key = `${String(row.game_id)}:${String(row.game_turn)}`;
-    const scores = progressByTurn.get(key) ?? [];
-    scores.push({ playerId: String(row.player_id), score });
-    progressByTurn.set(key, scores);
-  }
-  const progressRanksByTurn = new Map<string, Map<string, number>>();
-  for (const [key, scores] of progressByTurn) {
-    scores.sort((a, b) => b.score - a.score);
-    const ranks = new Map<string, number>();
-    let rank = 0;
-    let previousScore: number | null = null;
-    scores.forEach((entry, index) => {
-      if (index === 0 || entry.score !== previousScore) rank = index + 1;
-      ranks.set(entry.playerId, rank);
-      previousScore = entry.score;
-    });
-    progressRanksByTurn.set(key, ranks);
-  }
-  const historyRows = await query(
-    `SELECT history.*,
-            state.research_budget_estimate_billion AS snapshot_research_budget_estimate_billion,
-            COALESCE(state.agriculture_tech, country_snapshot.agriculture_tech) AS agriculture_tech,
-            COALESCE(state.industry_tech, country_snapshot.industry_tech) AS industry_tech,
-            COALESCE(state.commerce_tech, country_snapshot.commerce_tech) AS commerce_tech,
-            COALESCE(state.happiness, country_snapshot.happiness) AS happiness,
-            COALESCE(state.land_size, country_snapshot.land_size) AS land_size
-     FROM public.v_player_history history
-     LEFT JOIN public.player_turn_state state
-       ON state.player_id = history.player_id
-      AND state.game_id = history.game_id
-      AND state.game_turn = history.game_turn
-     LEFT JOIN LATERAL (
-       SELECT c.agriculture_tech, c.industry_tech, c.commerce_tech, c.happiness, c.land_size
+  // Les snapshots de secours ne sont lus que pour les pays qui ont réellement
+  // une donnée absente dans player_turn_state. Le chemin habituel ne lance donc
+  // qu'une requête SQL par tour.
+  const fallbackPlayerIds = personalizedRows
+    .filter((row) => row.agriculture_tech == null
+      || row.industry_tech == null
+      || row.commerce_tech == null
+      || row.player_happiness == null
+      || row.player_land_size == null)
+    .map((row) => String(row.player_id));
+  const fallbackByPlayer = new Map<string, Record<string, any>>();
+  if (fallbackPlayerIds.length > 0) {
+    const fallbackRows = await queryExecutor<Record<string, any>>(
+      `SELECT DISTINCT ON (c.player_id)
+              c.player_id::text AS player_id,
+              c.agriculture_tech,
+              c.industry_tech,
+              c.commerce_tech,
+              c.happiness,
+              c.land_size
        FROM public.anathas_country_snapshots c
        JOIN public.anathas_snapshot_runs r ON r.snapshot_id = c.snapshot_id
-       WHERE c.player_id = history.player_id
-         AND r.game_turn = history.game_turn
+       WHERE r.game_turn = $1
          AND r.status = 'completed'
-       ORDER BY c.captured_at DESC NULLS LAST, c.snapshot_id DESC
-       LIMIT 1
-     ) AS country_snapshot ON true
-     WHERE history.player_id = $1
-     ORDER BY history.game_turn`,
-    [playerId]
-  );
-  return historyRows.map((row) => {
-    const snapshotBudget = row.snapshot_research_budget_estimate_billion;
-    const { snapshot_research_budget_estimate_billion: _storedBudget, ...history } = row;
-    // Ne plus exposer les anciennes séries économiques conservées dans la vue historique.
-    delete history.mixed_commerce_industry_scenario_billion;
-    delete history.military_mixed_scenario_billion;
-    const turnKey = `${String(row.game_id)}:${String(row.game_turn)}`;
-    const personalized = personalizedByTurn.get(turnKey);
-    return {
-      ...history,
-      ...(personalized ?? {}),
-      tech_progress_score: personalized?.tech_progress_score ?? null,
-      tech_progress_rank: progressRanksByTurn.get(turnKey)?.get(String(playerId)) ?? null,
-      // Ces champs sont des données Anathas observées, pas des sorties recalculées.
-      population: row.population,
-      agriculture_tech: row.agriculture_tech,
-      industry_tech: row.industry_tech,
-      commerce_tech: row.commerce_tech,
-      happiness: row.happiness,
-      land_size: row.land_size,
-      pollution: row.pollution,
+         AND c.player_id = ANY($2::bigint[])
+       ORDER BY c.player_id, c.captured_at DESC NULLS LAST, c.snapshot_id DESC`,
+      [gameTurn, fallbackPlayerIds],
+    );
+    for (const row of fallbackRows) fallbackByPlayer.set(String(row.player_id), row);
+  }
+
+  const histories = new Map<string, Record<string, any>>();
+  for (const row of personalizedRows) {
+    const playerId = String(row.player_id);
+    const fallback = fallbackByPlayer.get(playerId);
+    histories.set(playerId, {
+      game_id: gameId,
+      game_turn: row.game_turn,
+      player_id: row.player_id,
+      player_name: row.player_name,
+      seniority_turns: row.seniority_turns,
+      agriculture_tech: row.agriculture_tech ?? fallback?.agriculture_tech ?? null,
+      industry_tech: row.industry_tech ?? fallback?.industry_tech ?? null,
+      commerce_tech: row.commerce_tech ?? fallback?.commerce_tech ?? null,
+      estimated_tech_sup_level: row.estimated_tech_sup_level ?? null,
+      tech_progress_score: row.tech_progress_score ?? null,
+      tech_progress_rank: progressRanksByPlayer.get(playerId) ?? null,
+      max_economic_potential_billion: row.max_economic_potential_billion ?? null,
+      economic_potential_rank: row.economic_potential_rank ?? null,
+      economic_best_scenario: normalizeEconomicScenarioLabel(row.economic_best_scenario),
+      agriculture_scenario_billion: row.agriculture_scenario_billion ?? null,
+      industry_scenario_billion: row.industry_scenario_billion ?? null,
+      mixed_agriculture_industry_scenario_billion: row.mixed_agriculture_industry_scenario_billion ?? null,
+      commerce_scenario_billion: row.commerce_scenario_billion ?? null,
+      war_scenario_billion: row.war_scenario_billion ?? null,
+      militarized_agro_industry_scenario_billion: row.militarized_agro_industry_scenario_billion ?? null,
+      custom_scenario_enabled: row.custom_scenario_enabled ?? false,
+      custom_scenario_name: row.custom_scenario_name ?? null,
+      custom_economic_scenario_billion: row.custom_economic_scenario_billion ?? null,
+      gmh_multiplier: row.gmh_multiplier ?? null,
+      wonder_type: row.wonder_type ?? null,
+      ultimate_humanist_wonder_enabled: row.ultimate_humanist_wonder_enabled ?? false,
+      soldier_material_divisor: row.soldier_material_divisor ?? null,
+      industry_material_productivity: row.industry_material_productivity ?? null,
+      industry_material_soldier_equivalent: row.industry_material_soldier_equivalent ?? null,
+      industrial_reserve_capacity_mt: row.industrial_reserve_capacity_mt ?? null,
+      industrial_reserve_max_soldiers: row.industrial_reserve_max_soldiers ?? null,
+      commerce_commodities_productivity: row.commerce_commodities_productivity ?? null,
+      commerce_commodities_max: row.commerce_commodities_max ?? null,
       education_primary_pct: row.education_primary_pct,
       education_secondary_pct: row.education_secondary_pct,
       education_higher_pct: row.education_higher_pct,
-      research_budget_estimate_billion: snapshotBudget ?? personalized?.research_budget_estimate_billion ?? row.research_budget_estimate_billion,
-    };
-  });
+      population: row.population,
+      happiness: row.player_happiness ?? fallback?.happiness ?? null,
+      land_size: row.player_land_size ?? fallback?.land_size ?? null,
+      pollution: row.pollution,
+    });
+  }
+  return histories;
 }
 
 export async function getParameters() {

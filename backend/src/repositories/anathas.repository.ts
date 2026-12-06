@@ -167,7 +167,7 @@ export async function hasAnathasGlobalGemStats(gameTurn: number) {
      LIMIT 1`,
     [gameTurn],
   );
-  return result.rowCount > 0;
+  return (result.rowCount ?? 0) > 0;
 }
 
 export async function getAnathasGlobalGemStatsHistory(limit = 300) {

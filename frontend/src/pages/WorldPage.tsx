@@ -6,9 +6,10 @@ import {
 import { getAnathasGlobalGemStatsHistory, type GlobalGemStatsPoint } from '../api/anathas'
 import {
   getWorldAnalytics, type WorldCountry, type WorldData, type WorldMetric,
-  type WorldRankingRow, type WorldTerritoryChange,
+  type AllianceTrackingEvent, type WorldMovement, type WorldRankingRow, type WorldTerritoryChange,
 } from '../api/world'
 import Pagination from '../components/Pagination'
+import HappinessFlag from '../components/HappinessFlag'
 import { formatFixedNumber, formatNumber } from '../utils/numberFormat'
 import { getRegularCycleTicks } from '../utils/chartTicks'
 
@@ -37,7 +38,7 @@ const alliancePalette = [
 const WAR_PAGE_SIZE = 5
 const TERRITORY_PAGE_SIZE = 10
 const RANKING_PAGE_SIZE = 10
-const EXPEDITION_SOURCE_ID = 'system:expedition'
+const ALLIANCE_TRACKING_PAGE_SIZE = 15
 
 type AggregateTile = {
   key: string
@@ -56,7 +57,7 @@ type TreemapLayout = {
   height: number
 }
 type AreaItem = AggregateTile & { area: number }
-type ChartRow = WorldTerritoryChange & { color: string; otherGainAmount: number }
+type ChartRow = WorldTerritoryChange & { color: string }
 
 function n(value: unknown): number {
   const parsed = Number(value)
@@ -96,6 +97,15 @@ function formatMovementCycleTime(movement: WorldMovement): string {
   const hour = parts.find((part) => part.type === 'hour')?.value ?? '--'
   const minute = parts.find((part) => part.type === 'minute')?.value ?? '--'
   return `C${formatNumber(movement.turn)} - ${hour}h${minute}`
+}
+function formatAllianceEventTime(event: AllianceTrackingEvent): string {
+  if (!event.observedAt) return `C${formatNumber(event.turn)} - --h--`
+  const date = new Date(event.observedAt)
+  if (Number.isNaN(date.getTime())) return `C${formatNumber(event.turn)} - --h--`
+  const parts = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date)
+  const hour = parts.find((part) => part.type === 'hour')?.value ?? '--'
+  const minute = parts.find((part) => part.type === 'minute')?.value ?? '--'
+  return `C${formatNumber(event.turn)} - ${hour}h${minute}`
 }
 function allianceColor(allianceId: string | null): string {
   if (!allianceId) return '#81909b'
@@ -160,19 +170,11 @@ function filterTerritoryChanges(items: WorldTerritoryChange[], allianceFilter: s
     .filter((item) => (allianceFilter === 'all'
       || (allianceFilter === 'independent' ? !item.allianceId : item.allianceId === allianceFilter))
       && (countryFilter === 'all' || item.countryId === countryFilter))
-    .map((item) => {
-      const expeditionAmount = Math.min(item.amount, Math.max(0, n(item.expeditionAmount)))
-      return {
-        ...item,
-        expeditionAmount,
-        otherGainAmount: Math.max(0, item.amount - expeditionAmount),
-        color: allianceColor(item.allianceId),
-      }
-    })
+    .map((item) => ({ ...item, color: allianceColor(item.allianceId) }))
 }
 
 function isSystemMovementId(id: string): boolean {
-  return id === EXPEDITION_SOURCE_ID || id === 'system:snapshot-unattributed'
+  return id === 'system:snapshot-unattributed'
 }
 
 function squarify(items: AggregateTile[]): TreemapLayout[] {
@@ -315,9 +317,11 @@ function ResourceTile({ rectangle, unit }: { rectangle: TreemapLayout; unit: str
   const nameMax = tiny ? 8 : compact ? 11 : 17
   const valueMax = tiny ? 7 : compact ? 9.5 : 12.5
   const deltaMax = 11
-  const nameFontSize = fitFont(item.label, 0.61, 4.7, nameMax)
-  const valueFontSize = fitFont(valueText, 0.57, 4.7, valueMax)
-  const deltaFontSize = fitFont(deltaText, 0.56, 4.7, deltaMax)
+  // Le nom reste affiché dans toutes les tuiles. Dans les plus petites,
+  // on préfère une police compacte avec ellipse plutôt que masquer l'identité.
+  const nameFontSize = fitFont(item.label, 0.58, tiny ? 6 : 7, nameMax)
+  const valueFontSize = fitFont(valueText, 0.57, 5.2, valueMax)
+  const deltaFontSize = fitFont(deltaText, 0.56, 5.2, deltaMax)
   const backgroundColor = performanceColor(item.delta)
 
   return <article
@@ -353,7 +357,7 @@ function RankingTable({ title, rows, unit }: { title: string; rows: WorldRanking
         {visibleRows.map((row, index) => <tr key={row.id} className={row.kind === 'alliance' ? 'world-ranking-row--alliance' : 'world-ranking-row--country'} style={{ borderLeft: `3px solid ${allianceColor(row.allianceId)}`, backgroundColor: row.kind === 'alliance' ? `${allianceColor(row.allianceId)}18` : undefined }}>
           <td>{(safePage - 1) * RANKING_PAGE_SIZE + index + 1}</td>
           <td><span className={`world-ranking-kind world-ranking-kind--${row.kind}`} style={{ borderColor: `${allianceColor(row.allianceId)}b0`, backgroundColor: `${allianceColor(row.allianceId)}28`, color: '#f2f5fb' }}>{row.kind === 'alliance' ? 'Alliance' : 'Pays'}</span></td>
-          <td><span className="world-ranking-name" title={row.name}><i className="world-alliance-swatch" style={{ backgroundColor: allianceColor(row.allianceId) }} /><span>{row.name}</span></span></td>
+          <td><span className="world-ranking-name" title={row.name}><i className="world-alliance-swatch" style={{ backgroundColor: allianceColor(row.allianceId) }} /><span>{row.name}</span>{row.kind === 'country' && <HappinessFlag happiness={row.playerHappiness} enabled={row.happinessTriggerEnabled} threshold={row.happinessTriggerThreshold} />}</span></td>
           <td>{row.kind === 'alliance' ? formatNumber(row.members) : '—'}</td>
           <td>{unit === 'Mt - Soldats'
             ? `${formatFixedNumber(row.value, 1)} Mt - ${formatFixedNumber(row.soldiers / 1_000_000, 1)}M Soldats`
@@ -375,6 +379,8 @@ export default function WorldPage({ scenarioId, turn }: { scenarioId: string; tu
   const [warsPage, setWarsPage] = useState(1)
   const [gainsPage, setGainsPage] = useState(1)
   const [lossesPage, setLossesPage] = useState(1)
+  const [allianceTrackingPage, setAllianceTrackingPage] = useState(1)
+  const [allianceTrackingSearch, setAllianceTrackingSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -393,7 +399,7 @@ export default function WorldPage({ scenarioId, turn }: { scenarioId: string; tu
     return () => controller.abort()
   }, [scenarioId, turn])
 
-  useEffect(() => { setWarsPage(1); setGainsPage(1); setLossesPage(1) }, [allianceFilter, countryFilter, turn])
+  useEffect(() => { setWarsPage(1); setGainsPage(1); setLossesPage(1); setAllianceTrackingPage(1) }, [allianceFilter, countryFilter, turn, allianceTrackingSearch])
 
   const selectedOption = resourceOptions.find((item) => item.key === metric) ?? resourceOptions[0]
   const tiles = useMemo<AggregateTile[]>(() => {
@@ -427,6 +433,20 @@ export default function WorldPage({ scenarioId, turn }: { scenarioId: string; tu
   const warPageCount = Math.max(1, Math.ceil(movementRows.length / WAR_PAGE_SIZE))
   const currentWarsPage = Math.min(warsPage, warPageCount)
   const visibleMovements = movementRows.slice((currentWarsPage - 1) * WAR_PAGE_SIZE, currentWarsPage * WAR_PAGE_SIZE)
+  const allianceTrackingRows = useMemo(() => {
+    const search = allianceTrackingSearch.trim().toLocaleLowerCase('fr-FR')
+    return (world?.allianceTracking ?? []).filter((event) => !search
+      || event.playerName?.toLocaleLowerCase('fr-FR').includes(search)
+      || event.allianceName.toLocaleLowerCase('fr-FR').includes(search)
+      || event.fromAllianceName.toLocaleLowerCase('fr-FR').includes(search)
+      || event.toAllianceName.toLocaleLowerCase('fr-FR').includes(search))
+  }, [world, allianceTrackingSearch])
+  const allianceTrackingPageCount = Math.max(1, Math.ceil(allianceTrackingRows.length / ALLIANCE_TRACKING_PAGE_SIZE))
+  const currentAllianceTrackingPage = Math.min(allianceTrackingPage, allianceTrackingPageCount)
+  const visibleAllianceTracking = allianceTrackingRows.slice(
+    (currentAllianceTrackingPage - 1) * ALLIANCE_TRACKING_PAGE_SIZE,
+    currentAllianceTrackingPage * ALLIANCE_TRACKING_PAGE_SIZE,
+  )
 
   const countriesSorted = useMemo(() => {
     const options = new Map<string, { playerId: string; name: string }>()
@@ -457,31 +477,24 @@ export default function WorldPage({ scenarioId, turn }: { scenarioId: string; tu
   if (error) return <div className="notice notice--error">{error}</div>
   if (!world) return null
 
-  const renderTerritoryChart = (title: string, rows: ChartRow[], label: string, page: number, setPage: (next: number) => void, showExpeditionBreakdown = false) => {
+  const renderTerritoryChart = (title: string, rows: ChartRow[], label: string, page: number, setPage: (next: number) => void) => {
     const pageCount = Math.max(1, Math.ceil(rows.length / TERRITORY_PAGE_SIZE))
     const safePage = Math.min(page, pageCount)
     const visibleRows = rows.slice((safePage - 1) * TERRITORY_PAGE_SIZE, safePage * TERRITORY_PAGE_SIZE)
-    const chartHeight = Math.max(320, visibleRows.length * 48 + (showExpeditionBreakdown ? 104 : 76))
+    const chartHeight = Math.max(320, visibleRows.length * 48 + 76)
     return <article className="history-chart world-territory-chart">
       <h3>{title}</h3>
-      {showExpeditionBreakdown && <p className="field-note">La partie ambre représente les gains d'expédition estimés ; elle est comprise dans le total, sans double comptage.</p>}
       {rows.length ? <>
         <ResponsiveContainer width="100%" height={chartHeight}>
-        <BarChart data={visibleRows} layout="vertical" margin={{ left: 8, right: 18, top: 8, bottom: 8 }} barCategoryGap="14%">
-          <CartesianGrid strokeDasharray="3 3" stroke="#293550" />
-          <XAxis type="number" stroke="#98a5c1" />
-          <YAxis type="category" dataKey="country" stroke="#98a5c1" width={190} tickMargin={12} interval={0} tick={<TwoLineAxisTick />} />
-          <Tooltip contentStyle={{ background: '#141c30', border: '1px solid #34415f' }} formatter={(value, name) => [`${formatNumber(n(value), { maximumFractionDigits: 1 })} km²`, String(name ?? label)]} />
-          {showExpeditionBreakdown ? <>
-            <Legend />
-            <Bar dataKey="otherGainAmount" name="Autres gains" stackId="territory-gains" barSize={36}>
+          <BarChart data={visibleRows} layout="vertical" margin={{ left: 8, right: 18, top: 8, bottom: 8 }} barCategoryGap="14%">
+            <CartesianGrid strokeDasharray="3 3" stroke="#293550" />
+            <XAxis type="number" stroke="#98a5c1" />
+            <YAxis type="category" dataKey="country" stroke="#98a5c1" width={190} tickMargin={12} interval={0} tick={<TwoLineAxisTick />} />
+            <Tooltip contentStyle={{ background: '#141c30', border: '1px solid #34415f' }} formatter={(value, name) => [`${formatNumber(n(value), { maximumFractionDigits: 1 })} km²`, String(name ?? label)]} />
+            <Bar dataKey="amount" name={label} barSize={36} radius={[0, 4, 4, 0]}>
               {visibleRows.map((row) => <Cell key={row.countryId} fill={row.color} />)}
             </Bar>
-            <Bar dataKey="expeditionAmount" name="Expédition estimée" stackId="territory-gains" barSize={36} fill="#e0ad4f" radius={[0, 4, 4, 0]} />
-          </> : <Bar dataKey="amount" name={label} barSize={36} radius={[0, 4, 4, 0]}>
-            {visibleRows.map((row) => <Cell key={row.countryId} fill={row.color} />)}
-          </Bar>}
-        </BarChart>
+          </BarChart>
         </ResponsiveContainer>
         <Pagination page={safePage} pageSize={TERRITORY_PAGE_SIZE} totalItems={rows.length} onPageChange={setPage} />
       </> : <p className="history-empty">Aucune variation correspondant aux filtres.</p>}
@@ -492,7 +505,7 @@ export default function WorldPage({ scenarioId, turn }: { scenarioId: string; tu
     <section className="panel world-section">
       <div className="panel-header"><div><p className="eyebrow">HISTORIQUE DES CAPTURES</p><h2>Mouvements de territoire</h2><p>{world.currentTurn === null
         ? 'Les guerres terminées de la chronologie sont prises en compte même sans capture mondiale archivée.'
-        : `Évolutions relevées entre chaque capture jusqu'au tour ${formatNumber(turn)}. Les correspondances exactes simples sont recherchées avant les échanges composés ; les rapprochements approximatifs sont signalés comme supposés. Aucune expédition n'est attribuée tant qu'une perte de l'intervalle reste sans contrepartie. Les expéditions reconnues sont déduites de la réserve de leur alliance. Les créations/suppressions de pays ne sont pas comptées comme des mouvements.`}</p></div></div>
+        : `Évolutions relevées entre chaque capture jusqu'au tour ${formatNumber(turn)}. Les correspondances exactes simples sont recherchées avant les échanges composés ; les rapprochements approximatifs sont signalés comme supposés. Les sources disponibles sont indiquées pour chaque mouvement. Les créations/suppressions de pays ne sont pas comptées comme des mouvements.`}</p></div></div>
       {world.currentTurn !== turn && <p className="field-note">{world.currentTurn === null
         ? `Aucune capture mondiale complète n'est disponible au tour ${formatNumber(turn)} ; les échanges connus restent consultables depuis la chronologie.`
         : `Le tour ${formatNumber(turn)} n'a pas encore de capture mondiale complète ; les classements et données de pays s'arrêtent au tour ${formatNumber(world.currentTurn)}, tandis que les guerres terminées proviennent de la chronologie jusqu'au tour demandé.`}</p>}
@@ -507,7 +520,7 @@ export default function WorldPage({ scenarioId, turn }: { scenarioId: string; tu
         </select></label>
       </div>
       <div className="world-chart-grid">
-        {renderTerritoryChart('Territoires gagnés', gainRows, 'Territoire gagné', gainsPage, setGainsPage, true)}
+        {renderTerritoryChart('Territoires gagnés', gainRows, 'Territoire gagné', gainsPage, setGainsPage)}
         {renderTerritoryChart('Territoires perdus', lossRows, 'Territoire perdu', lossesPage, setLossesPage)}
       </div>
       {territoryLegend.length > 0 && <div className="world-alliance-legend" aria-label="Légende des couleurs par alliance">
@@ -515,43 +528,55 @@ export default function WorldPage({ scenarioId, turn }: { scenarioId: string; tu
       </div>}
 
       <div className="world-war-history">
-        <div className="world-war-history__heading"><h3>Échanges de territoire</h3><span>Chronologie validée, rapprochements certains ou supposés, expéditions et écarts non résolus · Plus récents en premier · 5 par page</span></div>
+        <div className="world-war-history__heading"><h3>Échanges de territoire</h3><span>Chronologie officielle, rapprochements entre captures et écarts non attribués · Plus récents en premier · 5 par page</span></div>
         {!world.warHistoryAvailable && <p className="field-note">La chronologie officielle est momentanément inaccessible{world.warHistoryStale ? ' : dernier historique disponible affiché.' : ' ; la liste sera disponible au prochain chargement.'}</p>}
-        {visibleMovements.length ? <div className="table-container"><table className="player-table world-war-table"><thead><tr><th>Cycle / heure</th><th>Origine</th><th>Destination</th><th>Territoire</th><th>Alliance d'origine</th><th>Alliance de destination</th><th>Type</th></tr></thead><tbody>
+        {visibleMovements.length ? <div className="table-container"><table className="player-table world-war-table"><thead><tr><th>Cycle / heure</th><th>Origine</th><th>Destination</th><th>Territoire</th><th>Alliance d'origine</th><th>Alliance de destination</th><th>Source</th></tr></thead><tbody>
           {visibleMovements.map((movement, index) => <tr key={`${movement.turn}-${movement.fromId}-${movement.toId}-${movement.outcome}-${index}`}>
             <td>{formatMovementCycleTime(movement)}</td>
             <td>{movement.outcome === 'peace'
               ? '—'
-              : <span className="world-ranking-name"><i className="world-alliance-swatch" style={{ backgroundColor: allianceColor(movement.fromAllianceId) }} />{movement.fromId === 'system:snapshot-unattributed' ? 'Origine non identifiée' : movement.outcome === 'expedition' ? 'Expédition' : movement.fromName}</span>}</td>
+              : <span className="world-ranking-name"><i className="world-alliance-swatch" style={{ backgroundColor: allianceColor(movement.fromAllianceId) }} />{movement.fromId === 'system:snapshot-unattributed' ? 'Origine non identifiée' : movement.fromName}</span>}</td>
             <td>{movement.outcome === 'peace'
               ? <span className="world-peace-result" title={`Traité entre ${movement.fromName} et ${movement.toName}`}>Paix négociée <small>{movement.fromName} / {movement.toName}</small></span>
               : <span className="world-ranking-name"><i className="world-alliance-swatch" style={{ backgroundColor: allianceColor(movement.toAllianceId) }} />{movement.toId === 'system:snapshot-unattributed' ? 'Destination non identifiée' : movement.toName}</span>}</td>
             <td>{movement.outcome !== 'peace' && movement.amount > 0 ? `${formatNumber(movement.amount, { maximumFractionDigits: 1 })} km²` : '—'}</td>
             <td>{movement.fromAllianceId ? movement.fromAllianceName : '—'}</td>
             <td>{movement.toAllianceId ? movement.toAllianceName : '—'}</td>
-            <td><span className={`world-war-source world-war-source--${movement.source}`}>{movement.classification === 'chronology_validated'
-              ? (movement.outcome === 'peace' ? 'Paix validée par chronologie' : 'Guerre validée par chronologie')
-              : movement.classification === 'certain_pending'
-                ? (movement.outcome === 'victory' ? 'Guerre déduite · en attente' : 'Échange certain · en attente')
-                : movement.classification === 'assumed'
-                  ? 'Montant supposé'
-                  : movement.classification === 'expedition'
-                    ? 'Apport d’expédition'
-                    : movement.classification === 'unresolved'
-                      ? 'Écart non rapproché'
-                      : movement.source === 'official' ? 'Chronologie' : movement.source === 'inferred' ? 'Échange déduit' : movement.source === 'expedition' ? 'Apport d’expédition' : 'Écart non rapproché'}</span></td>
+            <td><span className={`world-war-source world-war-source--${movement.source}`}>{movement.source === 'official' ? 'Chronologie officielle' : movement.source === 'inferred' ? 'Rapprochement entre captures' : 'Snapshots Anathas'}</span>
+              {movement.classification && <small className="world-movement-classification">{movement.classification === 'chronology_validated'
+                ? (movement.outcome === 'peace' ? 'Paix confirmée' : 'Guerre confirmée')
+                : movement.classification === 'certain_pending'
+                  ? 'Certain · en attente de validation'
+                  : movement.classification === 'assumed'
+                    ? 'Montant supposé'
+                    : 'Écart non rapproché'}</small>}
+            </td>
           </tr>)}
         </tbody></table></div> : <p className="history-empty">Aucun échange de territoire ne correspond aux filtres.</p>}
         <Pagination page={currentWarsPage} pageSize={WAR_PAGE_SIZE} totalItems={movementRows.length} onPageChange={setWarsPage} />
-        <div className="world-expedition-balances">
-          <h4>Réserve de territoire d’expédition restante</h4>
-          {world.allianceExpeditionBalances.length ? <div className="world-expedition-balances__list">{world.allianceExpeditionBalances
-            .filter((item) => allianceFilter === 'all' || item.allianceId === allianceFilter)
-            .map((item) => <div key={item.allianceId} className="world-expedition-balances__item"><span>{item.allianceName}</span><strong>{formatNumber(item.remainingKm2, { maximumFractionDigits: 1 })} km²</strong><small>Solde calculé depuis les dotations et allocations</small></div>)}
-          </div> : <p className="field-note">Aucune réserve d’expédition ne peut être reconstituée à partir de la chronologie disponible.</p>}
-          {world.expeditionBlockedIntervals.length > 0 && <p className="field-note">Expéditions suspendues sur {world.expeditionBlockedIntervals.length} intervalle(s) : des pertes restent sans contrepartie ({formatNumber(world.expeditionBlockedIntervals.reduce((sum, item) => sum + item.unmatchedLossKm2, 0), { maximumFractionDigits: 1 })} km² au total).</p>}
-        </div>
       </div>
+    </section>
+
+
+    <section className="panel world-section">
+      <div className="panel-header"><div><p className="eyebrow">HISTORIQUE DES ALLIANCES</p><h2>Suivis d'alliance</h2><p>Départs, arrivées, changements d'alliance et créations reconstitués à partir des snapshots Anathas successifs.</p></div></div>
+      <p className="field-note">Le suivi commence à la première capture disponible : les appartenances déjà en place à cette date servent de référence et les événements antérieurs ne peuvent pas être reconstitués. Une capture partielle ne suffit pas, à elle seule, à conclure au départ d'un joueur.</p>
+      <div className="world-filter-row">
+        <label>Rechercher un joueur ou une alliance<input className="world-alliance-search" type="search" value={allianceTrackingSearch} onChange={(event) => setAllianceTrackingSearch(event.target.value)} placeholder="Nom du joueur ou de l'alliance" /></label>
+      </div>
+      {visibleAllianceTracking.length ? <>
+        <div className="table-container"><table className="player-table world-war-table world-alliance-tracking-table"><thead><tr><th>Cycle / heure</th><th>Événement</th><th>Joueur</th><th>Alliance</th><th>Parcours</th><th>Source</th></tr></thead><tbody>
+          {visibleAllianceTracking.map((event) => <tr key={event.id}>
+            <td>{formatAllianceEventTime(event)}</td>
+            <td><span className={`world-alliance-event world-alliance-event--${event.kind}`}>{event.kind === 'creation' ? 'Création' : event.kind === 'departure' ? 'Départ' : 'Arrivée'}</span></td>
+            <td>{event.playerName ?? '—'}</td>
+            <td>{event.allianceName}</td>
+            <td>{event.kind === 'creation' ? 'Nouvelle alliance' : <span className="world-alliance-path"><span>{event.fromAllianceName}</span><span aria-hidden="true">→</span><strong>{event.toAllianceName}</strong></span>}</td>
+            <td><span className="world-war-source world-war-source--snapshot">Snapshots Anathas</span></td>
+          </tr>)}
+        </tbody></table></div>
+        <Pagination page={currentAllianceTrackingPage} pageSize={ALLIANCE_TRACKING_PAGE_SIZE} totalItems={allianceTrackingRows.length} onPageChange={setAllianceTrackingPage} />
+      </> : <p className="history-empty">{allianceTrackingSearch.trim() ? 'Aucun événement ne correspond à la recherche.' : 'Aucun changement d’alliance n’a été observé depuis le début des captures.'}</p>}
     </section>
 
     <section className="panel world-section world-section--resource-distribution">

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { DashboardPlayer } from '../types/dashboard'
 import Pagination from './Pagination'
+import HappinessFlag from './HappinessFlag'
 import { formatFixedNumber, formatNumber } from '../utils/numberFormat'
+import { normalizeEconomicScenarioLabel } from '../utils/economicScenarioLabel'
+import { economicPotentialRankingClass, techSupRankingClass } from '../utils/rankingPresentation'
 
 interface PlayerTableProps {
   players: DashboardPlayer[]
@@ -16,7 +19,7 @@ function numeric(value: string | number | null | undefined): number {
 }
 
 function cleanScenarioName(input: string | null | undefined): string {
-  return (input ?? '').trim().replace(/\s*\([^()]*\)\s*$/, '').trim() || '—'
+  return normalizeEconomicScenarioLabel(input).replace(/\s*\([^()]*\)\s*$/, '').trim() || '—'
 }
 
 export default function PlayerTable({ players, onSelectPlayer }: PlayerTableProps) {
@@ -55,12 +58,12 @@ export default function PlayerTable({ players, onSelectPlayer }: PlayerTableProp
               const allMax = agriculture >= 200 && industry >= 400 && commerce >= 400
               return <tr key={`${player.game_id}-${player.player_id}`}>
                 <td><span className="rank-number">{formatNumber(rank)}</span></td>
-                <td className="player-name"><button type="button" className="player-link" onClick={() => onSelectPlayer(String(player.player_id))}>{player.player_name}</button></td>
+                <td className="player-name"><span className="player-name__content"><button type="button" className="player-link" onClick={() => onSelectPlayer(String(player.player_id))}>{player.player_name}</button><HappinessFlag happiness={player.player_happiness} enabled={player.happiness_trigger_enabled} threshold={player.happiness_trigger_threshold} /></span></td>
                 <td>{formatNumber(player.research_points, { maximumFractionDigits: 0 })}</td>
                 <td>{formatNumber(player.tech_progress_score, { maximumFractionDigits: 2 })} PTech</td>
-                <td title="Agriculture / Industrie / Commerce">{allMax ? 'Max' : <><span style={{ color: '#78cf8a' }}>{formatNumber(player.agriculture_tech, { maximumFractionDigits: 0 })}</span>/<span style={{ color: '#bf8a5e' }}>{formatNumber(player.industry_tech, { maximumFractionDigits: 0 })}</span>/<span style={{ color: '#8da8ff' }}>{formatNumber(player.commerce_tech, { maximumFractionDigits: 0 })}</span></>}</td>
-                <td>{formatNumber(player.estimated_tech_sup_level, { maximumFractionDigits: 0 })}</td>
-                <td>{formatFixedNumber(player.max_economic_potential_billion, 1)} G</td>
+                <td title="Agriculture / Industrie / Commerce">{allMax ? <span className="ranking-level-max">Max</span> : <><span style={{ color: '#78cf8a' }}>{formatNumber(player.agriculture_tech, { maximumFractionDigits: 0 })}</span>/<span style={{ color: '#bf8a5e' }}>{formatNumber(player.industry_tech, { maximumFractionDigits: 0 })}</span>/<span style={{ color: '#8da8ff' }}>{formatNumber(player.commerce_tech, { maximumFractionDigits: 0 })}</span></>}</td>
+                <td><span className={techSupRankingClass(player.estimated_tech_sup_level)}>{formatNumber(player.estimated_tech_sup_level, { maximumFractionDigits: 0 })}</span></td>
+                <td><span className={economicPotentialRankingClass(player.max_economic_potential_billion)}>{formatFixedNumber(player.max_economic_potential_billion, 1)} G</span></td>
                 <td>{cleanScenarioName(player.economic_best_scenario)}</td>
               </tr>
             })}

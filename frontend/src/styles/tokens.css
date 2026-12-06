@@ -1,56 +1,60 @@
-/* Design tokens : couleurs, typographie, espacements et arrondis. */
+/* Design tokens – palette noire et prune, accents néon rétro/synthwave. */
 :root {
+  color-scheme: dark;
+
   /* Typographie */
-  --font-body: 'DM Sans', sans-serif;
-  --font-heading: 'Space Grotesk', sans-serif;
+  --font-body: 'Rajdhani', 'DM Sans', sans-serif;
+  --font-heading: 'Oxanium', 'Space Grotesk', sans-serif;
 
   /* Fonds */
-  --color-page: #0b1020;
-  --color-page-glow: #1a2750;
-  --color-panel: rgba(20, 28, 48, 0.92);
-  --color-panel-strong: rgba(20, 28, 48, 0.96);
-  --color-surface: #151e33;
-  --color-surface-raised: #121b2e;
-  --color-surface-input: #0f172a;
-  --color-surface-code: #090e19;
+  --color-page: #000000;
+  --color-page-glow: #000000;
+  --color-panel: #000000;
+  --color-panel-strong: #000000;
+  --color-surface: #000000;
+  --color-surface-raised: #050505;
+  --color-surface-input: #000000;
+  --color-surface-code: #000000;
 
   /* Bordures */
-  --color-border: #293550;
-  --color-border-soft: #2b3a56;
-  --color-border-input: #34415f;
-  --color-border-accent: #718fda;
+  --color-border: #42102f;
+  --color-border-soft: #351027;
+  --color-border-input: #642047;
+  --color-border-accent: #d82c9e;
 
   /* Textes */
-  --color-text: #e8edf7;
-  --color-text-strong: #ffffff;
-  --color-text-body: #d7deed;
-  --color-text-muted: #aab5ce;
-  --color-text-soft: #98a5c1;
-  --color-text-subtle: #8392b1;
-  --color-text-faint: #7484a3;
+  --color-text: #f3eaf2;
+  --color-text-strong: #fff8ff;
+  --color-text-body: #e4d4e2;
+  --color-text-muted: #b69caf;
+  --color-text-soft: #a78ba1;
+  --color-text-subtle: #886b81;
+  --color-text-faint: #6f5368;
 
-  /* Accent bleu */
-  --color-accent: #8da8ff;
-  --color-accent-strong: #a8bcff;
-  --color-accent-light: #b5c7ff;
-  --color-accent-pale: #b9ccff;
-  --color-accent-background: #202c4b;
-  --color-accent-border: #3f5a8e;
+  /* Accent néon */
+  --color-accent: #ff45cb;
+  --color-accent-strong: #ff80dd;
+  --color-accent-light: #ffb4eb;
+  --color-accent-pale: #ffd2f3;
+  --color-accent-background: #300d29;
+  --color-accent-border: #a92679;
+  --color-accent-cyan: #00A0CE;
+  --color-secondary: #300620;
 
   /* États */
-  --color-success: #8ee4b8;
-  --color-success-soft: #a5ebc6;
-  --color-danger: #ffb8bd;
-  --color-danger-strong: #ff9999;
-  --color-warning: #ffd08a;
+  --color-success: #82efc3;
+  --color-success-soft: #a6f5d3;
+  --color-danger: #ff9aa8;
+  --color-danger-strong: #ff7b91;
+  --color-warning: #ffd17e;
 
   /* Mise en page */
-  --page-max-width: 1500px;
+  --page-max-width: 1540px;
   --content-gutter: 24px;
   --content-gutter-mobile: 16px;
 
   /* Arrondis */
-  --radius-small: 7px;
-  --radius-medium: 10px;
-  --radius-large: 16px;
+  --radius-small: 6px;
+  --radius-medium: 9px;
+  --radius-large: 13px;
 }

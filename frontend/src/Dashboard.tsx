@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clock3, Globe2, LayoutDashboard, LogOut, Settings2, ShieldCheck, UserRound, Users } from 'lucide-react'
-import { getAvailableDashboardTurns, getCurrentDashboard } from './api/dashboard'
+import { Clock3, Globe2, LayoutDashboard, LogOut, Settings2, ShieldCheck, Swords, UserRound, Users } from 'lucide-react'
+import { getAvailableDashboardTurns, getCurrentDashboard, getPlayerDirectory } from './api/dashboard'
 import { getUserConfig, type UserScenario } from './api/config'
 import type { AuthUser } from './api/auth'
-import type { DashboardPlayer } from './types/dashboard'
+import type { DashboardPlayer, PlayerDirectoryEntry } from './types/dashboard'
 import StatCard from './components/StatCard'
 import PlayerTable from './components/PlayerTable'
 import RankingSection from './components/RankingSection'
@@ -12,10 +12,11 @@ import ConfigPage from './pages/ConfigPage'
 import PlayerDetailsPage from './pages/PlayerDetailsPage'
 import AdminPage from './pages/AdminPage'
 import WorldPage from './pages/WorldPage'
+import WarPage from './pages/WarPage'
 import { formatFixedNumber, formatNumber } from './utils/numberFormat'
 
-type PageKey = 'index' | 'history' | 'config' | 'details' | 'world' | 'admin'
-const validPages: PageKey[] = ['index', 'history', 'config', 'details', 'world', 'admin']
+type PageKey = 'index' | 'history' | 'config' | 'details' | 'world' | 'war' | 'admin'
+const validPages: PageKey[] = ['index', 'history', 'config', 'details', 'world', 'war', 'admin']
 function initialPage(): PageKey {
   const requested = new URLSearchParams(window.location.search).get('page') as PageKey | null
   return requested && validPages.includes(requested) ? requested : 'index'
@@ -26,11 +27,13 @@ const navigation: { key: PageKey; label: string; icon: typeof LayoutDashboard }[
   { key: 'config', label: 'Config', icon: Settings2 },
   { key: 'details', label: 'Détails', icon: UserRound },
   { key: 'world', label: 'Le monde', icon: Globe2 },
+  { key: 'war', label: 'Guerre', icon: Swords },
   { key: 'admin', label: 'Administration', icon: ShieldCheck },
 ]
 
 function Dashboard({ onLogout, user }: { onLogout: () => void; user: AuthUser }) {
   const [players, setPlayers] = useState<DashboardPlayer[]>([])
+  const [playerDirectory, setPlayerDirectory] = useState<PlayerDirectoryEntry[]>([])
   const [scenarios, setScenarios] = useState<UserScenario[]>([])
   const [selectedScenarioId, setSelectedScenarioId] = useState(() => new URLSearchParams(window.location.search).get('scenario') ?? '')
   const [scenarioLoaded, setScenarioLoaded] = useState(false)
@@ -44,6 +47,7 @@ function Dashboard({ onLogout, user }: { onLogout: () => void; user: AuthUser })
   const [turnsLoaded, setTurnsLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [directoryWarning, setDirectoryWarning] = useState<string | null>(null)
 
   useEffect(() => {
     if (page === 'admin' && user.role !== 'admin') setPage('index')
@@ -133,7 +137,7 @@ function Dashboard({ onLogout, user }: { onLogout: () => void; user: AuthUser })
   }, [])
 
   useEffect(() => {
-    if ((page !== 'index' && page !== 'details') || !turnsLoaded || !scenarioLoaded || !selectedScenarioId) return
+    if (page !== 'index' || !turnsLoaded || !scenarioLoaded || !selectedScenarioId) return
     const controller = new AbortController()
     setLoading(true)
     setError(null)
@@ -150,7 +154,40 @@ function Dashboard({ onLogout, user }: { onLogout: () => void; user: AuthUser })
     return () => controller.abort()
   }, [page, selectedTurn, turnsLoaded, scenarioLoaded, selectedScenarioId])
 
+  // L'accès direct à Détails n'a besoin que d'un annuaire léger pour le sélecteur.
+  // Éviter de calculer toutes les métriques économiques de tous les pays dans ce cas.
+  useEffect(() => {
+    if (page !== 'details' || players.length > 0 || playerDirectory.length > 0 || !turnsLoaded || !scenarioLoaded || !selectedScenarioId) return
+    const controller = new AbortController()
+    setLoading(true)
+    setError(null)
+    getPlayerDirectory(controller.signal).then((data) => {
+      if (controller.signal.aborted) return
+      setDirectoryWarning(null)
+      setPlayerDirectory(data)
+      if (data.length === 0 && !selectedPlayerId) {
+        setDirectoryWarning('Aucun pays n’est disponible pour cette partie. Retour à la Vue générale.')
+        setPage('index')
+        return
+      }
+      setSelectedPlayerId((current) => data.some((player) => String(player.player_id) === current)
+        ? current
+        : current || String(data[0]?.player_id ?? ''))
+    }).catch((err: unknown) => {
+      if (controller.signal.aborted) return
+      const message = err instanceof Error ? err.message : 'Erreur lors du chargement de la liste des pays.'
+      // L’annuaire ne doit pas bloquer une fiche ouverte par son identifiant.
+      // PlayerDetailsPage charge la fiche individuelle de façon indépendante.
+      setDirectoryWarning(message)
+      // Une 404 d'annuaire invalide le point d'entrée Détails : revenir à l'index.
+      // Pour une erreur réseau temporaire, une fiche déjà identifiée peut continuer à charger.
+      if (!selectedPlayerId || /\b404\b|not found/i.test(message)) setPage('index')
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [page, players.length, playerDirectory.length, turnsLoaded, scenarioLoaded, selectedScenarioId, selectedPlayerId])
+
   function showPlayerDetails(playerId: string) {
+    setDirectoryWarning(null)
     setSelectedPlayerId(playerId)
     setPage('details')
   }
@@ -175,8 +212,8 @@ function Dashboard({ onLogout, user }: { onLogout: () => void; user: AuthUser })
 
   // En Détails, conserver le composant monté pendant le rafraîchissement du dashboard :
   // il possède son propre chargement de fiche/historique et doit garder le tour sélectionné.
-  if (loading && (page === 'index' || (page === 'details' && players.length === 0))) return <main className="page"><p className="page-message">Chargement de Tablanathas…</p></main>
-  if (error && (page === 'index' || (page === 'details' && players.length === 0))) return <main className="page"><p className="notice notice--error">{error}</p></main>
+  if (loading && (page === 'index' || (page === 'details' && !selectedPlayerId && players.length === 0 && playerDirectory.length === 0))) return <main className="page"><p className="page-message">Chargement de Tablanathas…</p></main>
+  if (error && (page === 'index' || (page === 'details' && !selectedPlayerId && players.length === 0 && playerDirectory.length === 0))) return <main className="page"><p className="notice notice--error">{error}</p></main>
 
   return <main className="page">
     <header className="app-header">
@@ -192,10 +229,12 @@ function Dashboard({ onLogout, user }: { onLogout: () => void; user: AuthUser })
     </header>
 
     <nav className="app-nav" aria-label="Navigation principale">
-      {navigation.filter((item) => item.key !== 'admin' || user.role === 'admin').map(({ key, label, icon: Icon }) => <button type="button" key={key} className={`app-nav__item ${page === key ? 'active' : ''}`} aria-current={page === key ? 'page' : undefined} onClick={() => setPage(key)}><Icon size={17} />{label}{key === 'index' && <span className="nav-count">{formatNumber(players.length)}</span>}</button>)}
+      {navigation.filter((item) => item.key !== 'admin' || user.role === 'admin').map(({ key, label, icon: Icon }) => <button type="button" key={key} className={`app-nav__item ${page === key ? 'active' : ''}`} aria-current={page === key ? 'page' : undefined} onClick={() => setPage(key)}><Icon size={17} />{label}{key === 'war' && <span className="nav-beta">BETA</span>}{key === 'index' && <span className="nav-count">{formatNumber(players.length)}</span>}</button>)}
     </nav>
 
-    <div className="page-title-row"><div><p className="eyebrow">{activePage?.label.toUpperCase()}</p><h2>{({ index: 'Vue générale', history: 'Historique des captures', config: 'Configuration personnelle', details: 'Détails du joueur', world: 'Le monde', admin: 'Administration des utilisateurs' })[page]}</h2></div>{page === 'index' && <span className="page-meta"><Users size={15} /> {formatNumber(players.length)} joueurs · tour {formatNumber(displayedTurn)} · scénario {scenarios.find((scenario) => String(scenario.scenario_id) === selectedScenarioId)?.scenario_name ?? '—'}</span>}</div>
+    <div className="page-title-row"><div><p className="eyebrow">{activePage?.label.toUpperCase()}</p><h2>{({ index: 'Vue générale', history: 'Historique des captures', config: 'Configuration personnelle', details: 'Détails du joueur', world: 'Le monde', war: 'Simulateur de guerre', admin: 'Administration des utilisateurs' })[page]}</h2></div>{page === 'index' && <span className="page-meta"><Users size={15} /> {formatNumber(players.length)} joueurs · tour {formatNumber(displayedTurn)} · scénario {scenarios.find((scenario) => String(scenario.scenario_id) === selectedScenarioId)?.scenario_name ?? '—'}</span>}</div>
+    {page === 'index' && directoryWarning && <p className="notice notice--warning" role="status">Retour à la Vue générale : {directoryWarning}</p>}
+    {page === 'details' && directoryWarning && selectedPlayerId && <p className="notice notice--warning" role="status">La liste complète des pays est momentanément indisponible. La fiche du pays demandé reste accessible. ({directoryWarning})</p>}
     {page === 'details' && error && <p className="notice notice--error" role="alert">{error}</p>}
 
     {page === 'index' && <div className="page-content">
@@ -215,7 +254,7 @@ function Dashboard({ onLogout, user }: { onLogout: () => void; user: AuthUser })
     {page === 'history' && <HistoryPage onSelectPlayer={showPlayerDetails} />}
     {page === 'config' && <ConfigPage />}
     {page === 'details' && <PlayerDetailsPage
-      players={players}
+      players={players.length > 0 ? players : playerDirectory}
       selectedPlayerId={selectedPlayerId}
       onSelectPlayer={setSelectedPlayerId}
       preferredTurn={selectedTurn}
@@ -225,6 +264,7 @@ function Dashboard({ onLogout, user }: { onLogout: () => void; user: AuthUser })
       onSelectScenario={setSelectedScenarioId}
     />}
     {page === 'world' && <WorldPage scenarioId={selectedScenarioId} turn={displayedTurn} />}
+    {page === 'war' && <WarPage scenarioId={selectedScenarioId} />}
     {page === 'admin' && user.role === 'admin' && <AdminPage currentUserId={user.user_id} />}
 
     <footer className="app-footer"><span>Tablanathas</span><span>Captures automatiques · Fuseau Europe/Paris</span></footer>

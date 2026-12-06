@@ -2,7 +2,7 @@
  * Feuille d'entrée des styles de Tablanathas.
  * Les règles sont séparées par responsabilité dans ./styles/.
  */
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Oxanium:wght@400;500;600;700;800&family=Rajdhani:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
 
 @import './styles/tokens.css';
 @import './styles/base.css';
@@ -15,3 +15,7 @@
 @import './styles/player-details.css';
 @import './styles/admin.css';
 @import './styles/responsive.css';
+@import './styles/war.css';
+@import './styles/confirm-dialog.css';
+
+@import './styles/retro-theme.css';

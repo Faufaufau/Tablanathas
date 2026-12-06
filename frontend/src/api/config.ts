@@ -12,6 +12,13 @@ export type PersonalSettings = {
   default_reduced_holidays_enabled: boolean
   default_forest_exploitation_enabled: boolean
   default_industrial_zone_housing_enabled: boolean
+  default_industry_pillar_bonus_i_count: number | string
+  default_industry_pillar_bonus_ii_count: number | string
+  default_industry_pillar_bonus_iii_count: number | string
+  default_commerce_pillar_bonus_i_count: number | string
+  default_commerce_pillar_bonus_ii_count: number | string
+  happiness_trigger_enabled: boolean
+  happiness_trigger_threshold: number | string
   updated_at?: string
 }
 
@@ -48,6 +55,7 @@ export type UserConfig = {
 }
 
 export type PlayerScenarioSettings = {
+  population_in_economy_pct: number | string | null
   agricultural_zones_pct: number | string | null
   habitable_zones_pct: number | string | null
   industrial_zones_pct: number | string | null
@@ -61,6 +69,12 @@ export type PlayerScenarioSettings = {
   tech_sup_cohesion_level: number | string
   tech_sup_productivity_level: number | string
   tech_sup_profit_level: number | string
+  industry_pillar_bonus_i_count: number | string
+  industry_pillar_bonus_ii_count: number | string
+  industry_pillar_bonus_iii_count: number | string
+  commerce_pillar_bonus_i_count: number | string
+  commerce_pillar_bonus_ii_count: number | string
+  pillar_bonuses_customized: boolean
   updated_at: string
 }
 
@@ -148,6 +162,13 @@ export function saveUserSettings(settings: PersonalSettings) {
       default_reduced_holidays_enabled: Boolean(settings.default_reduced_holidays_enabled),
       default_forest_exploitation_enabled: Boolean(settings.default_forest_exploitation_enabled),
       default_industrial_zone_housing_enabled: Boolean(settings.default_industrial_zone_housing_enabled),
+      default_industry_pillar_bonus_i_count: Number(settings.default_industry_pillar_bonus_i_count),
+      default_industry_pillar_bonus_ii_count: Number(settings.default_industry_pillar_bonus_ii_count),
+      default_industry_pillar_bonus_iii_count: Number(settings.default_industry_pillar_bonus_iii_count),
+      default_commerce_pillar_bonus_i_count: Number(settings.default_commerce_pillar_bonus_i_count),
+      default_commerce_pillar_bonus_ii_count: Number(settings.default_commerce_pillar_bonus_ii_count),
+      happiness_trigger_enabled: Boolean(settings.happiness_trigger_enabled),
+      happiness_trigger_threshold: Number(settings.happiness_trigger_threshold),
     }),
   })
 }
@@ -194,6 +215,7 @@ export function savePlayerSettings(
   values: {
     scenario_id: string | number
     base_game_turn: number
+    population_in_economy_pct: number
     agricultural_zones: number
     habitable_zones: number
     industrial_zones: number
@@ -207,6 +229,12 @@ export function savePlayerSettings(
     tech_sup_cohesion_level: number
     tech_sup_productivity_level: number
     tech_sup_profit_level: number
+    industry_pillar_bonus_i_count: number
+    industry_pillar_bonus_ii_count: number
+    industry_pillar_bonus_iii_count: number
+    commerce_pillar_bonus_i_count: number
+    commerce_pillar_bonus_ii_count: number
+    pillar_bonuses_customized: boolean
   },
 ) {
   return request<{ settings: PlayerScenarioSettings }>(`/api/players/${encodeURIComponent(String(playerId))}/settings`, {

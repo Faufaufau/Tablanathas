@@ -57,3 +57,26 @@ export function updateManagedUser(userId: string | number, input: { username?: s
 export function deleteManagedUser(userId: string | number) {
   return request<{ deleted: boolean; user_id: string }>('/api/admin/users/' + encodeURIComponent(String(userId)), { method: 'DELETE' })
 }
+
+
+export type AdminSnapshotStatus = {
+  snapshot_id: string
+  game_turn: number | null
+  snapshot_phase: 'start' | 'end'
+  status: 'running' | 'completed' | 'partial' | 'failed'
+  expected_country_count: number
+  captured_country_count: number
+  details_failed_count: number
+  started_at: string
+  completed_at: string | null
+  retry_after: string | null
+  worker_lease_until: string | null
+  error_message: string | null
+}
+
+export function getAdminSnapshotStatus() {
+  return request<{ snapshot: AdminSnapshotStatus | null }>('/api/admin/snapshots/latest')
+}
+export function resumeAdminSnapshot() {
+  return request<{ accepted: boolean; snapshot_id: string }>('/api/admin/snapshots/resume', { method: 'POST' })
+}

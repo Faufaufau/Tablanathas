@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { DashboardPlayer } from '../types/dashboard'
 import Pagination from './Pagination'
+import HappinessFlag from './HappinessFlag'
 import { formatFixedNumber, formatNumber } from '../utils/numberFormat'
+import { economicPotentialRankingClass } from '../utils/rankingPresentation'
 
 type RankingKey = 'economic' | 'technology' | 'military' | 'commodities'
 type RankingConfig = {
@@ -17,12 +19,14 @@ function nullableNumber(value: string | number | null | undefined): number | nul
   return Number.isFinite(parsed) ? parsed : null
 }
 
-function industrialCapacityDisplay(mtInput: unknown, soldiersInput?: unknown): string {
+function industrialCapacityDisplay(mtInput: unknown, soldiersInput?: unknown, materialDivisor?: unknown): string {
   if (mtInput === null || mtInput === undefined || mtInput === '') return '—'
   const mt = Number(mtInput)
   if (!Number.isFinite(mt)) return String(mtInput)
+  const divisor = Number(materialDivisor)
+  const effectiveDivisor = Number.isFinite(divisor) && divisor > 0 ? divisor : 132.5
   const soldiersRaw = soldiersInput === null || soldiersInput === undefined || soldiersInput === ''
-    ? Math.max(0, Math.floor(1_000_000 * Math.pow(mt / 132.5, 1 / 1.3)))
+    ? Math.max(0, Math.floor(1_000_000 * Math.pow(mt / effectiveDivisor, 1 / 1.3)))
     : Number(soldiersInput)
   const soldiersLabel = Number.isFinite(soldiersRaw) ? `${formatFixedNumber(soldiersRaw / 1_000_000, 1)}M Soldats` : '—'
   return `${formatFixedNumber(mt, 1)} Mt - ${soldiersLabel}`
@@ -49,7 +53,11 @@ const rankingConfig: Record<RankingKey, RankingConfig> = {
   military: {
     label: 'Stockage militaire max', description: 'Capacité maximale de stockage militaire : Mt et équivalent en soldats.',
     value: (p) => nullableNumber(p.industrial_reserve_capacity_mt),
-    format: (p) => industrialCapacityDisplay(p.industrial_reserve_capacity_mt, p.industrial_reserve_max_soldiers),
+    format: (p) => industrialCapacityDisplay(
+      p.industrial_reserve_capacity_mt,
+      p.industrial_reserve_max_soldiers,
+      p.soldier_material_divisor ?? (p.ultimate_warrior_wonder_enabled ? 66.25 : 132.5),
+    ),
   },
   commodities: {
     label: 'Commodités max', description: 'Capacité maximale de stockage de commodités, exprimée en G.',
@@ -90,8 +98,8 @@ export default function RankingSection({ players, onSelectPlayer }: RankingSecti
         <table className="player-table"><thead><tr><th>Rang</th><th>Nom</th><th>Valeur</th></tr></thead>
           <tbody>{visiblePlayers.map((player, index) => <tr key={`${player.game_id}-${player.player_id}`}>
             <td><span className="rank-number">{formatNumber((currentPage - 1) * pageSize + index + 1)}</span></td>
-            <td className="player-name"><button type="button" className="player-link" onClick={() => onSelectPlayer(String(player.player_id))}>{player.player_name}</button></td>
-            <td className="ranking-value">{config.format(player)}</td>
+            <td className="player-name"><span className="player-name__content"><button type="button" className="player-link" onClick={() => onSelectPlayer(String(player.player_id))}>{player.player_name}</button><HappinessFlag happiness={player.player_happiness} enabled={player.happiness_trigger_enabled} threshold={player.happiness_trigger_threshold} /></span></td>
+            <td className="ranking-value">{selected === 'economic' ? <span className={economicPotentialRankingClass(player.max_economic_potential_billion)}>{config.format(player)}</span> : config.format(player)}</td>
           </tr>)}</tbody>
         </table>
       </div>

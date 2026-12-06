@@ -41,6 +41,25 @@ type SnapshotRun = {
   capturedCountryCount: number
   knownCountryIds: string[]
   countries: SnapshotCountry[]
+  missingTerritoryCount: number
+}
+
+type AllianceTrackingEvent = {
+  id: string
+  turn: number
+  observedAt: string | null
+  kind: 'departure' | 'arrival' | 'creation'
+  playerId: string | null
+  playerName: string | null
+  allianceId: string | null
+  allianceName: string
+  fromAllianceId: string | null
+  fromAllianceName: string
+  toAllianceId: string | null
+  toAllianceName: string
+  fromSnapshotId: string | null
+  toSnapshotId: string
+  source: 'snapshot'
 }
 
 type SnapshotHistoryRow = SnapshotCountry & {
@@ -62,9 +81,6 @@ type TerritoryChange = {
   allianceId: string | null
   allianceName: string
   amount: number
-  // Sous-part du gain total attribuée à une expédition estimée.
-  // Elle est affichée dans le graphique sans être ajoutée une seconde fois au total observé.
-  expeditionAmount: number
   battleDelta: number
   counterpart: string | null
   attributed: boolean
@@ -82,10 +98,9 @@ type Movement = {
   toAllianceId: string | null
   toAllianceName: string
   amount: number
-  outcome: 'victory' | 'peace' | 'expedition' | 'exchange' | 'unattributed'
-  source: 'official' | 'inferred' | 'expedition' | 'snapshot'
-  classification?: 'chronology_validated' | 'certain_pending' | 'assumed' | 'expedition' | 'unresolved'
-  expeditionAction?: 'allocation'
+  outcome: 'victory' | 'peace' | 'exchange' | 'unattributed'
+  source: 'official' | 'inferred' | 'snapshot'
+  classification?: 'chronology_validated' | 'certain_pending' | 'assumed' | 'unresolved'
   observedFromTurn?: number
   observedFromSnapshotId?: string
   observedToSnapshotId?: string
@@ -105,20 +120,9 @@ type OfficialWar = {
 
 type OfficialCountryAlias = { oldName: string; newName: string; turn: number }
 
-type OfficialExpeditionAward = {
-  turn: number
-  allianceName: string
-  amount: number
-}
-
 type ParsedOfficialTimeline = {
   wars: OfficialWar[]
   aliases: OfficialCountryAlias[]
-  expeditionAwards: OfficialExpeditionAward[]
-}
-
-type MappedExpeditionAward = OfficialExpeditionAward & {
-  allianceId: string
 }
 
 type OfficialWarHistory = ParsedOfficialTimeline & {
@@ -126,7 +130,6 @@ type OfficialWarHistory = ParsedOfficialTimeline & {
   stale: boolean
 }
 
-const EXPEDITION_SOURCE_ID = 'system:expedition'
 const UNATTRIBUTED_SNAPSHOT_SOURCE_ID = 'system:snapshot-unattributed'
 const BASE_COUNTRY_TERRITORY_KM2 = 270_000
 const TERRITORY_MOVEMENT_TOLERANCE_KM2 = 1
@@ -134,9 +137,48 @@ const TERRITORY_MOVEMENT_EPSILON_KM2 = 0.01
 
 const OFFICIAL_TIMELINE_URL = 'https://www.anathas.com/timeline.php'
 const OFFICIAL_TIMELINE_CACHE_MS = 5 * 60 * 1000
-let officialTimelineCache: { fetchedAt: number; wars: OfficialWar[]; aliases: OfficialCountryAlias[]; expeditionAwards: OfficialExpeditionAward[] } | null = null
+let officialTimelineCache: { fetchedAt: number; wars: OfficialWar[]; aliases: OfficialCountryAlias[] } | null = null
 
-export async function getWorldAnalytics(userId: string, requestedScenarioId?: string, requestedTurn?: number) {
+type WorldAnalyticsResult = Awaited<ReturnType<typeof buildWorldAnalytics>>
+type WorldAnalyticsCacheEntry = { expiresAt: number; value: WorldAnalyticsResult }
+const WORLD_ANALYTICS_MEMORY_CACHE_MS = 5_000
+const WORLD_ANALYTICS_MEMORY_CACHE_MAX_ENTRIES = 8
+const worldAnalyticsMemoryCache = new Map<string, WorldAnalyticsCacheEntry>()
+const worldAnalyticsInFlight = new Map<string, Promise<WorldAnalyticsResult>>()
+
+// Workers peuvent traiter plusieurs requêtes concurrentes dans le même isolate.
+// On mutualise une même analyse et on conserve brièvement le résultat pour éviter
+// que deux ouvertures rapprochées de Monde relancent le calcul lourd en parallèle.
+// Cache strictement mémoire, par utilisateur/scénario/tour, sans stockage public.
+export function getWorldAnalytics(userId: string, requestedScenarioId?: string, requestedTurn?: number): Promise<WorldAnalyticsResult> {
+  const key = `${userId}:${requestedScenarioId ?? 'default'}:${requestedTurn ?? 'latest'}`
+  const now = Date.now()
+  for (const [cacheKey, entry] of worldAnalyticsMemoryCache) {
+    if (entry.expiresAt <= now) worldAnalyticsMemoryCache.delete(cacheKey)
+  }
+  const cached = worldAnalyticsMemoryCache.get(key)
+  if (cached) return Promise.resolve(cached.value)
+
+  const existing = worldAnalyticsInFlight.get(key)
+  if (existing) return existing
+
+  const pending = buildWorldAnalytics(userId, requestedScenarioId, requestedTurn)
+    .then((value) => {
+      worldAnalyticsMemoryCache.set(key, { value, expiresAt: Date.now() + WORLD_ANALYTICS_MEMORY_CACHE_MS })
+      while (worldAnalyticsMemoryCache.size > WORLD_ANALYTICS_MEMORY_CACHE_MAX_ENTRIES) {
+        const oldestKey = worldAnalyticsMemoryCache.keys().next().value
+        if (oldestKey === undefined) break
+        worldAnalyticsMemoryCache.delete(oldestKey)
+      }
+      return value
+    })
+    .finally(() => worldAnalyticsInFlight.delete(key))
+  worldAnalyticsInFlight.set(key, pending)
+  return pending
+}
+
+async function buildWorldAnalytics(userId: string, requestedScenarioId?: string, requestedTurn?: number) {
+  const worldStartedAt = Date.now()
   const scenarioResult = await pool.query<{ game_id: string; scenario_id: string }>(
     `SELECT game_id, scenario_id FROM public.user_scenarios
      WHERE user_id = $1 AND (($2::bigint IS NULL AND is_default = true) OR scenario_id = $2::bigint)
@@ -149,7 +191,9 @@ export async function getWorldAnalytics(userId: string, requestedScenarioId?: st
   // Chaque capture complète est conservée individuellement, y compris les
   // captures de début et de fin d'un même cycle. Les comparer par tour uniquement
   // ferait disparaître les mouvements intervenus entre deux captures du même tour.
-  const snapshotRuns = await getSnapshotHistory(scenario.game_id)
+  const snapshotLoadStartedAt = Date.now()
+  const snapshotRuns = await getSnapshotHistory(scenario.game_id, requestedTurn)
+  console.info(`[World] ${snapshotRuns.length} captures chargées en ${Date.now() - snapshotLoadStartedAt} ms.`)
   const completeTurns = [...new Set(snapshotRuns.filter((run) => run.status === 'completed').map((run) => run.gameTurn))]
     .sort((a, b) => a - b)
   // Les tours sélectionnables restent ceux publiés au dashboard. Les captures
@@ -187,25 +231,27 @@ export async function getWorldAnalytics(userId: string, requestedScenarioId?: st
   // La chronologie couvre également les cycles sans capture. Les mouvements
   // officiels restent bornés au tour demandé, même si des captures plus récentes
   // existent déjà dans la base.
+  const selectedCountryCount = selectedSnapshotRuns.reduce((total, run) => total + run.countries.length, 0)
+  console.info(`[World] Préparation : ${selectedSnapshotRuns.length} captures, ${selectedCountryCount} lignes pays, ${turns.length} tours.`)
+  const officialTimelineStartedAt = Date.now()
   const officialWarHistory = await getOfficialWarHistory()
+  console.info(`[World] Chronologie officielle consultée en ${Date.now() - officialTimelineStartedAt} ms (${officialWarHistory.wars.length} guerres, ${officialWarHistory.aliases.length} alias).`)
+  const movementMappingStartedAt = Date.now()
   const officialMovements = mapOfficialWarsToMovements(
     officialWarHistory.wars.filter((war) => historyThroughTurn !== null && war.turn + 10 <= historyThroughTurn),
     snapshotsByTurn,
     turns,
     officialWarHistory.aliases.filter((alias) => historyThroughTurn !== null && alias.turn <= historyThroughTurn),
   )
-  const officialExpeditionAwards = mapOfficialExpeditionAwards(
-    officialWarHistory.expeditionAwards.filter((award) => historyThroughTurn !== null && award.turn <= historyThroughTurn),
-    snapshotsByTurn,
-    turns,
-  )
+  const allianceTracking = buildAllianceTracking(selectedSnapshotRuns)
+  console.info(`[World] Guerres officielles et suivis d'alliance préparés en ${Date.now() - movementMappingStartedAt} ms (${officialMovements.length} mouvements officiels, ${allianceTracking.length} événements d'alliance).`)
   if (currentTurn === null) {
     const gains = new Map<string, TerritoryChange>()
     const losses = new Map<string, TerritoryChange>()
     accumulateOfficialMovementChanges(gains, losses, officialMovements)
     return {
       currentTurn: null, previousTurn: null, firstCapturedTurn,
-      alliances: [], countries: [], movements: deduplicateMovements(officialMovements), allianceExpeditionBalances: [], expeditionBlockedIntervals: [],
+      alliances: [], countries: [], movements: deduplicateMovements(officialMovements), allianceTracking,
       warHistoryAvailable: officialWarHistory.available, warHistoryStale: officialWarHistory.stale,
       gains: [...gains.values()].sort((a, b) => b.amount - a.amount),
       losses: [...losses.values()].sort((a, b) => b.amount - a.amount),
@@ -215,10 +261,12 @@ export async function getWorldAnalytics(userId: string, requestedScenarioId?: st
   const currentSnapshots = latestRunByTurn.get(currentTurn)?.countries ?? []
   const previousSnapshots = previousTurn === null ? [] : latestRunByTurn.get(previousTurn)?.countries ?? []
 
+  const dashboardStartedAt = Date.now()
   const [currentPlayers, previousPlayers] = await Promise.all([
     getCurrentDashboard(userId, currentTurn, scenario.scenario_id),
     previousTurn === null ? Promise.resolve([]) : getCurrentDashboard(userId, previousTurn, scenario.scenario_id),
   ])
+  console.info(`[World] Tableaux des joueurs chargés en ${Date.now() - dashboardStartedAt} ms (${currentPlayers.length} pays).`)
 
   const previousPlayerMap = new Map(previousPlayers.map((player: any) => [String(player.player_id), player]))
   const currentSnapshotMap = new Map(currentSnapshots.filter((country) => country.player_id).map((country) => [String(country.player_id), country]))
@@ -257,6 +305,9 @@ export async function getWorldAnalytics(userId: string, requestedScenarioId?: st
       name: player.player_name,
       allianceId,
       allianceName,
+      playerHappiness: player.player_happiness ?? null,
+      happinessTriggerEnabled: player.happiness_trigger_enabled !== false,
+      happinessTriggerThreshold: n(player.happiness_trigger_threshold ?? 80),
       militarySoldiers: n(player.industrial_reserve_max_soldiers),
       values,
       previousValues,
@@ -270,48 +321,27 @@ export async function getWorldAnalytics(userId: string, requestedScenarioId?: st
   const gainTotals = new Map<string, TerritoryChange>()
   const lossTotals = new Map<string, TerritoryChange>()
   const movements: Movement[] = [...officialMovements]
+  const assignmentStartedAt = Date.now()
   const officialAssignments = assignOfficialMovementsToSnapshotIntervals(officialMovements, selectedSnapshotRuns)
-  const expeditionBankBalances = new Map<string, number>()
-  const appliedExpeditionAwards = new Set<MappedExpeditionAward>()
-  const expeditionBlockedIntervals: Array<{ turn: number; unmatchedLossKm2: number }> = []
-  const expeditionAllianceNames = new Map<string, string>()
-  for (const award of officialExpeditionAwards) expeditionAllianceNames.set(award.allianceId, award.allianceName)
-
-  const creditAwardsAvailableAt = (run: SnapshotRun) => {
-    for (const award of officialExpeditionAwards) {
-      if (appliedExpeditionAwards.has(award)) continue
-      const awardAvailable = award.turn < run.gameTurn
-        || (award.turn === run.gameTurn && run.snapshotPhase === 'end')
-      if (!awardAvailable) continue
-      expeditionBankBalances.set(award.allianceId,
-        (expeditionBankBalances.get(award.allianceId) ?? 0) + award.amount)
-      appliedExpeditionAwards.add(award)
-    }
-  }
-
-
-  // Les crédits antérieurs à la première capture constituent le solde initial
-  // connu des banques. Un prix du cycle courant n'est utilisable qu'après la
-  // capture de clôture de ce cycle, jamais pour expliquer le mouvement qui
-  // conduit à cette même capture.
-  if (selectedSnapshotRuns[0]) {
-    creditAwardsAvailableAt(selectedSnapshotRuns[0])
-  }
-
+  console.info(`[World] Rattachement des guerres aux captures en ${Date.now() - assignmentStartedAt} ms.`)
+  const intervalAnalysisStartedAt = Date.now()
+  // Préfixe incrémental : l'ancienne version reconstruisait l'ensemble des pays
+  // connus depuis le début pour chaque intervalle (O(n² × pays)). On le maintient
+  // au fil du parcours pour rester linéaire en nombre de captures.
+  const knownBeforeInterval = new Set<string>(
+    (selectedSnapshotRuns[0]?.knownCountryIds ?? []).map((id) => `country:${id}`),
+  )
   // Chaque paire de captures consécutives est traitée, même si les deux captures
   // appartiennent au même cycle (par exemple une capture « start » puis « end »).
+  let skippedStableIntervals = 0
+  let processedIntervals = 0
   for (let index = 1; index < selectedSnapshotRuns.length; index += 1) {
     const previousRun = selectedSnapshotRuns[index - 1]
     const currentRun = selectedSnapshotRuns[index]
     const oldSnapshots = previousRun.countries
     const newSnapshots = currentRun.countries
-    // Le solde est celui qui existait déjà au départ de l'intervalle. Le prix
-    // annoncé dans le cycle courant ne sera crédité qu'au prochain intervalle.
-    creditAwardsAvailableAt(previousRun)
     const officialInInterval = officialAssignments.byInterval.get(index) ?? []
-    const knownBeforeInterval = new Set(
-      selectedSnapshotRuns.slice(0, index).flatMap((run) => run.knownCountryIds.map((id) => `country:${id}`)),
-    )
+    const intervalContext = officialAssignments.intervals.get(index)
     const observation = {
       observedFromTurn: previousRun.gameTurn,
       observedFromSnapshotId: previousRun.snapshotId,
@@ -320,39 +350,44 @@ export async function getWorldAnalytics(userId: string, requestedScenarioId?: st
       observedAt: toIsoString(currentRun.completedAt),
     }
 
-    // Les variations sont d'abord expliquées par les guerres officielles et
-    // les transferts/échanges détectés. Les gains résiduels compatibles avec une
-    // récompense et un solde de banque peuvent ensuite être expliqués par une
-    // expédition. Les autres écarts, gains comme pertes, restent visibles comme
-    // variations de snapshots non attribuées.
+    // La plupart des captures ne contiennent aucun mouvement territorial.
+    // Les maps de delta étant déjà calculées lors du rattachement des guerres,
+    // on évite alors l'inférence, les agrégations et les allocations temporaires.
+    // Les événements d'alliance sont traités séparément et restent inchangés.
+    if (intervalContext && !intervalContext.hasTerritorialMovement && officialInInterval.length === 0) {
+      skippedStableIntervals += 1
+      for (const id of currentRun.knownCountryIds) knownBeforeInterval.add(`country:${id}`)
+      if (index % 50 === 0) {
+        console.info(`[World] Intervalles ${index}/${selectedSnapshotRuns.length - 1} : ${processedIntervals} actifs, ${skippedStableIntervals} sans mouvement.`)
+      }
+      continue
+    }
+    processedIntervals += 1
+
+    // Les variations sont rapprochées des guerres officielles et des échanges
+    // identifiables entre les deux captures. Les écarts restants sont conservés
+    // comme mouvements de snapshot dont la source ou la contrepartie est inconnue.
     const transfers = inferSnapshotTerritoryTransfers(
-      oldSnapshots, newSnapshots, currentRun.gameTurn, officialInInterval, observation, knownBeforeInterval,
+      oldSnapshots, newSnapshots, currentRun.gameTurn, officialInInterval, observation, knownBeforeInterval, intervalContext,
     )
     movements.push(...transfers.movements)
-    const expeditionAllocations = allocateExpeditionBankTerritory(
-      transfers.residualDeltas, expeditionBankBalances, currentRun.gameTurn, previousRun.gameTurn, observation,
-      transfers.lossesFullyMatched,
-    )
-    movements.push(...expeditionAllocations)
     movements.push(...buildUnattributedSnapshotMovements(
       transfers.residualDeltas, currentRun.gameTurn, previousRun.gameTurn, observation,
     ))
 
-    const explainedMovements = [...officialInInterval, ...transfers.movements, ...expeditionAllocations]
+    const explainedMovements = [...officialInInterval, ...transfers.movements]
     const changes = summarizeTerritorialChanges(
-      newSnapshots, oldSnapshots, explainedMovements, currentRun.gameTurn, knownBeforeInterval,
+      newSnapshots, oldSnapshots, explainedMovements, currentRun.gameTurn, knownBeforeInterval, intervalContext,
     )
     accumulateChanges(gainTotals, changes.gains)
     accumulateChanges(lossTotals, changes.losses)
+    for (const id of currentRun.knownCountryIds) knownBeforeInterval.add(`country:${id}`)
+    if (index % 50 === 0) {
+      console.info(`[World] Intervalles ${index}/${selectedSnapshotRuns.length - 1} : ${processedIntervals} actifs, ${skippedStableIntervals} sans mouvement.`)
+    }
   }
 
-  // Créditer les dernières dotations connues pour afficher le solde calculé
-  // même lorsqu’aucun intervalle de capture ultérieur ne les a encore consommées.
-  const lastSnapshotRun = selectedSnapshotRuns.at(-1)
-  if (lastSnapshotRun) {
-    creditAwardsAvailableAt(lastSnapshotRun)
-  }
-
+  console.info(`[World] Inférence des mouvements par intervalle en ${Date.now() - intervalAnalysisStartedAt} ms (${processedIntervals} actifs, ${skippedStableIntervals} sans mouvement).`)
   // Les guerres officielles non rattachées à une paire de captures restent
   // comptabilisées directement. Une guerre déjà rapprochée d'une variation de
   // snapshot ne sera pas ajoutée une seconde fois aux graphiques.
@@ -369,35 +404,25 @@ export async function getWorldAnalytics(userId: string, requestedScenarioId?: st
       })
     }
   }
-  for (const award of officialExpeditionAwards) {
-    allianceSet.set(award.allianceId, { allianceId: award.allianceId, allianceName: award.allianceName })
-  }
   const alliances = [...allianceSet.entries()]
     .map(([id, value]) => ({ id, ...value }))
     .sort((a, b) => a.allianceName.localeCompare(b.allianceName, 'fr'))
 
   const allianceRankings = buildAllianceRankings(countries)
-  const allianceExpeditionBalances = [...expeditionAllianceNames.entries()]
-    .map(([allianceId, allianceName]) => ({
-      allianceId, allianceName,
-      remainingKm2: Math.max(0, expeditionBankBalances.get(allianceId) ?? 0),
-    }))
-    .sort((a, b) => a.allianceName.localeCompare(b.allianceName, 'fr'))
-
+  console.info(`[World] Analyse terminée en ${Date.now() - worldStartedAt} ms (${movements.length} mouvements).`)
   return {
     currentTurn,
     previousTurn,
     firstCapturedTurn,
     alliances,
     countries,
-    allianceExpeditionBalances,
-    expeditionBlockedIntervals,
+    allianceTracking,
     movements: deduplicateMovements(movements).sort((a, b) => {
       const turnOrder = b.turn - a.turn
       if (turnOrder !== 0) return turnOrder
       const observedOrder = (b.observedAt ?? '').localeCompare(a.observedAt ?? '')
       if (observedOrder !== 0) return observedOrder
-      const sourceOrder = { official: 0, inferred: 1, expedition: 2, snapshot: 3 } as const
+      const sourceOrder = { official: 0, inferred: 1, snapshot: 2 } as const
       return sourceOrder[a.source] - sourceOrder[b.source]
     }),
     warHistoryAvailable: officialWarHistory.available,
@@ -485,13 +510,15 @@ function findRawDetailsTerritory(value: unknown, depth = 0): number | null {
   return null
 }
 
-async function getSnapshotHistory(gameId: string): Promise<SnapshotRun[]> {
+async function getSnapshotHistory(gameId: string, throughTurn?: number): Promise<SnapshotRun[]> {
   const result = await pool.query<SnapshotHistoryRow>(
     `SELECT r.snapshot_id::text AS snapshot_id, r.game_turn, r.snapshot_phase, r.status,
             r.scheduled_for, r.started_at, r.completed_at,
             r.expected_country_count, r.captured_country_count,
             c.country_id, c.player_id, c.country_name,
-            c.alliance_id, c.alliance_name, c.land_size, c.raw_details, c.raw_ranking,
+            c.alliance_id, c.alliance_name, c.land_size,
+            CASE WHEN c.land_size IS NULL THEN c.raw_details ELSE NULL END AS raw_details,
+            CASE WHEN c.land_size IS NULL THEN c.raw_ranking ELSE NULL END AS raw_ranking,
             c.military_victories, c.military_defeats, c.population, c.research_points
      FROM public.anathas_snapshot_runs r
      JOIN public.anathas_country_snapshots c ON c.snapshot_id = r.snapshot_id
@@ -501,8 +528,10 @@ async function getSnapshotHistory(gameId: string): Promise<SnapshotRun[]> {
        AND r.captured_country_count > 0
        AND r.snapshot_phase IN ('start', 'end')
        AND r.game_turn IS NOT NULL
-     ORDER BY r.scheduled_for ASC, r.started_at ASC, r.snapshot_id ASC, c.country_id ASC`,
-    [gameId],
+       AND ($2::integer IS NULL OR r.game_turn <= $2::integer)
+     ORDER BY r.scheduled_for ASC NULLS FIRST, r.started_at ASC NULLS FIRST,
+              r.completed_at ASC NULLS FIRST, r.snapshot_id ASC, c.country_id ASC`,
+    [gameId, throughTurn ?? null],
   )
 
   const runs = new Map<string, SnapshotRun>()
@@ -521,6 +550,7 @@ async function getSnapshotHistory(gameId: string): Promise<SnapshotRun[]> {
         capturedCountryCount: Number(row.captured_country_count) || 0,
         knownCountryIds: [],
         countries: [],
+        missingTerritoryCount: 0,
       }
       runs.set(row.snapshot_id, run)
     }
@@ -541,34 +571,51 @@ async function getSnapshotHistory(gameId: string): Promise<SnapshotRun[]> {
       ?? findRawDetailsTerritory(rawDetails)
       ?? findRawDetailsTerritory(rawRanking)
     country.land_size = normalizedLandSize === null ? null : String(normalizedLandSize)
+    if (normalizedLandSize === null) run.missingTerritoryCount += 1
     run.countries.push(country)
   }
-  const orderedRuns = [...runs.values()].sort((a, b) =>
-    compareSnapshotTimes(a.scheduledFor, b.scheduledFor)
-      || compareSnapshotTimes(a.startedAt, b.startedAt)
-      || compareSnapshotTimes(a.completedAt, b.completedAt)
-      || a.snapshotId.localeCompare(b.snapshotId, undefined, { numeric: true }),
-  )
+  // Les lignes SQL sont déjà triées par les mêmes clés : la première ligne
+  // rencontrée fixe l'ordre du snapshot dans la Map. Éviter un second tri JS
+  // économise du CPU sur les historiques volumineux (et conserve les égalités
+  // de tri stables définies par snapshot_id côté PostgreSQL).
+  const orderedRuns = [...runs.values()]
   // La file contient aussi les pays attendus dont la fiche détaillée a échoué.
   // On conserve leur identité pour qu'une réapparition après une capture partielle
   // ne soit jamais prise pour la fondation d'un nouveau pays à 270 000 km².
   for (const run of orderedRuns) {
     run.knownCountryIds = run.countries.map((country) => String(country.country_id))
   }
-  const queueCountryIds = await pool.query<{ snapshot_id: string; country_id: string }>(
-    `SELECT q.snapshot_id::text AS snapshot_id, q.country_id
-     FROM public.anathas_snapshot_country_queue q
-     JOIN public.anathas_snapshot_runs r ON r.snapshot_id = q.snapshot_id
-     JOIN public.anathas_game_state gs ON gs.singleton = true
-     WHERE gs.game_id = $1 AND r.status IN ('completed', 'partial')
-       AND r.completed_at IS NOT NULL AND r.captured_country_count > 0
-       AND r.snapshot_phase IN ('start', 'end') AND r.game_turn IS NOT NULL
-       AND q.country_id IS NOT NULL`,
-    [gameId],
-  )
+  let queueCountryIds: { rows: Array<{ snapshot_id: string; country_ids: string[] }> } = { rows: [] }
+  try {
+    queueCountryIds = await pool.query<{ snapshot_id: string; country_ids: string[] }>(
+      `SELECT q.snapshot_id::text AS snapshot_id,
+              array_agg(DISTINCT q.country_id::text ORDER BY q.country_id::text) AS country_ids
+       FROM public.anathas_snapshot_country_queue q
+       JOIN public.anathas_snapshot_runs r ON r.snapshot_id = q.snapshot_id
+       JOIN public.anathas_game_state gs ON gs.singleton = true
+       WHERE gs.game_id = $1 AND r.status IN ('completed', 'partial')
+         AND r.completed_at IS NOT NULL AND r.captured_country_count > 0
+         AND r.snapshot_phase IN ('start', 'end') AND r.game_turn IS NOT NULL
+         AND ($2::integer IS NULL OR r.game_turn <= $2::integer)
+         AND q.country_id IS NOT NULL
+       GROUP BY q.snapshot_id`,
+      [gameId, throughTurn ?? null],
+    )
+  } catch (error) {
+    const databaseError = error as { code?: string; message?: string }
+    if (databaseError?.code === '42P01' && /anathas_snapshot_country_queue/i.test(databaseError.message ?? '')) {
+      // Cette file facultative conserve aussi les identifiants dont la fiche détaillée
+      // a échoué. Les snapshots enregistrés restent exploitables sans elle.
+      console.warn('[World] Table anathas_snapshot_country_queue absente ; poursuite avec les identifiants présents dans les snapshots. Appliquer la migration 027 pour restaurer le suivi des pays des captures partielles.')
+    } else {
+      throw error
+    }
+  }
   const knownIdsBySnapshot = new Map(orderedRuns.map((run) => [run.snapshotId, new Set(run.knownCountryIds)]))
   for (const row of queueCountryIds.rows) {
-    knownIdsBySnapshot.get(row.snapshot_id)?.add(String(row.country_id))
+    const knownIds = knownIdsBySnapshot.get(row.snapshot_id)
+    if (!knownIds) continue
+    for (const countryId of row.country_ids ?? []) knownIds.add(String(countryId))
   }
   for (const run of orderedRuns) {
     run.knownCountryIds = [...(knownIdsBySnapshot.get(run.snapshotId) ?? new Set(run.knownCountryIds))]
@@ -593,17 +640,158 @@ async function getSnapshotHistory(gameId: string): Promise<SnapshotRun[]> {
         + `${run.capturedCountryCount}/${run.expectedCountryCount} pays ; les pays reçus sont utilisés pour les deltas.`,
       )
     }
-    const missingTerritory = run.countries.filter((country) => parseTerritoryValue(country.land_size) === null)
-    if (missingTerritory.length > 0) {
+    if (run.missingTerritoryCount > 0) {
       console.warn(
         `[World] Capture ${run.snapshotId} (T${run.gameTurn}, ${run.snapshotPhase}) : `
-        + `${missingTerritory.length}/${run.countries.length} pays sans superficie exploitable : `
-        + `${missingTerritory.slice(0, 8).map((country) => country.country_name).join(', ')}`
-        + (missingTerritory.length > 8 ? ', …' : ''),
+        + `${run.missingTerritoryCount}/${run.countries.length} pays sans superficie exploitable.`,
       )
     }
   }
   return orderedRuns
+}
+
+function buildAllianceTracking(runs: SnapshotRun[]): AllianceTrackingEvent[] {
+  if (runs.length < 2) return []
+
+  const events: AllianceTrackingEvent[] = []
+  const latestPlayers = new Map<string, { playerId: string | null; playerName: string; countryId: string; allianceId: string | null; allianceName: string; snapshotId: string }>()
+  const knownAlliances = new Map<string, string>()
+  const knownCountryIdsBefore = new Set<string>()
+  let lastCompleteSnapshotId: string | null = null
+
+  for (let runIndex = 0; runIndex < runs.length; runIndex += 1) {
+    const run = runs[runIndex]
+    const observedAt = toIsoString(run.completedAt) ?? toIsoString(run.scheduledFor) ?? null
+
+    // Une création n'est annoncée qu'après comparaison de deux captures
+    // complètes : une capture partielle ne permet pas de prouver l'absence
+    // antérieure d'une alliance.
+    const isCompleteRun = run.status === 'completed'
+      && run.expectedCountryCount > 0
+      && run.capturedCountryCount >= run.expectedCountryCount
+    if (isCompleteRun) {
+      for (const country of run.countries) {
+        if (!country.alliance_id) continue
+        const allianceId = String(country.alliance_id)
+        const allianceName = normalizedAllianceName(country.alliance_name)
+        if (!knownAlliances.has(allianceId) && lastCompleteSnapshotId) {
+            events.push({
+              id: `alliance-created:${run.snapshotId}:${allianceId}`,
+              turn: run.gameTurn,
+              observedAt,
+              kind: 'creation',
+              playerId: null,
+              playerName: null,
+              allianceId,
+              allianceName,
+              fromAllianceId: null,
+              fromAllianceName: '—',
+              toAllianceId: allianceId,
+              toAllianceName: allianceName,
+              fromSnapshotId: lastCompleteSnapshotId,
+              toSnapshotId: run.snapshotId,
+              source: 'snapshot',
+            })
+        }
+        knownAlliances.set(allianceId, allianceName)
+      }
+      lastCompleteSnapshotId = run.snapshotId
+    }
+
+    for (const country of run.countries) {
+      const playerKey = country.player_id ? `player:${country.player_id}` : `country:${country.country_id}`
+      const playerId = country.player_id ? String(country.player_id) : null
+      const currentAllianceId = country.alliance_id ? String(country.alliance_id) : null
+      const currentAllianceName = currentAllianceId ? normalizedAllianceName(country.alliance_name) : 'Sans alliance'
+      const previous = latestPlayers.get(playerKey)
+      if (previous && previous.allianceId !== currentAllianceId) {
+        if (previous.allianceId) {
+          events.push({
+            id: `alliance-departure:${run.snapshotId}:${playerKey}`,
+            turn: run.gameTurn,
+            observedAt,
+            kind: 'departure',
+            playerId,
+            playerName: country.country_name,
+            allianceId: previous.allianceId,
+            allianceName: previous.allianceName,
+            fromAllianceId: previous.allianceId,
+            fromAllianceName: previous.allianceName,
+            toAllianceId: currentAllianceId,
+            toAllianceName: currentAllianceName,
+            fromSnapshotId: previous.snapshotId,
+            toSnapshotId: run.snapshotId,
+            source: 'snapshot',
+          } as AllianceTrackingEvent)
+        }
+        if (currentAllianceId) {
+          events.push({
+            id: `alliance-arrival:${run.snapshotId}:${playerKey}`,
+            turn: run.gameTurn,
+            observedAt,
+            kind: 'arrival',
+            playerId,
+            playerName: country.country_name,
+            allianceId: currentAllianceId,
+            allianceName: currentAllianceName,
+            fromAllianceId: previous.allianceId,
+            fromAllianceName: previous.allianceName,
+            toAllianceId: currentAllianceId,
+            toAllianceName: currentAllianceName,
+            fromSnapshotId: previous.snapshotId,
+            toSnapshotId: run.snapshotId,
+            source: 'snapshot',
+          } as AllianceTrackingEvent)
+        }
+      } else if (!previous && runIndex > 0 && currentAllianceId) {
+        // Un pays nouvellement observé après le point de départ est considéré
+        // comme une arrivée uniquement s'il n'était pas déjà connu dans la file
+        // d'une capture antérieure (cas d'une capture partielle).
+        const wasKnownBefore = knownCountryIdsBefore.has(String(country.country_id))
+        if (!wasKnownBefore) {
+          events.push({
+            id: `alliance-arrival:${run.snapshotId}:${playerKey}`,
+            turn: run.gameTurn,
+            observedAt,
+            kind: 'arrival',
+            playerId,
+            playerName: country.country_name,
+            allianceId: currentAllianceId,
+            allianceName: currentAllianceName,
+            fromAllianceId: null,
+            fromAllianceName: 'Sans alliance',
+            toAllianceId: currentAllianceId,
+            toAllianceName: currentAllianceName,
+            fromSnapshotId: runIndex > 0 ? runs[runIndex - 1].snapshotId : null,
+            toSnapshotId: run.snapshotId,
+            source: 'snapshot',
+          })
+        }
+      }
+      latestPlayers.set(playerKey, {
+        playerId,
+        playerName: country.country_name,
+        countryId: String(country.country_id),
+        allianceId: currentAllianceId,
+        allianceName: currentAllianceName,
+        snapshotId: run.snapshotId,
+      })
+    }
+
+    // La connaissance des identifiants est maintenue en préfixe, plutôt que de
+    // reparcourir toutes les captures précédentes pour chaque nouveau pays.
+    for (const countryId of run.knownCountryIds) knownCountryIdsBefore.add(String(countryId))
+
+    // Les identités absentes d'une capture partielle ne sont pas supprimées du
+    // dernier état connu : leur adhésion ne peut donc pas être interprétée comme
+    // un départ sans preuve explicite.
+  }
+
+  return events.sort((left, right) =>
+    (right.observedAt ?? '').localeCompare(left.observedAt ?? '')
+      || right.turn - left.turn
+      || left.id.localeCompare(right.id),
+  )
 }
 
 function toIsoString(value: string | Date | null): string | undefined {
@@ -612,24 +800,25 @@ function toIsoString(value: string | Date | null): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
 }
 
-function compareSnapshotTimes(left: string | Date | null, right: string | Date | null): number {
-  if (left === null && right === null) return 0
-  if (left === null) return -1
-  if (right === null) return 1
-  const leftTime = left instanceof Date ? left.getTime() : new Date(left).getTime()
-  const rightTime = right instanceof Date ? right.getTime() : new Date(right).getTime()
-  if (!Number.isFinite(leftTime) || !Number.isFinite(rightTime)) return 0
-  return leftTime - rightTime
-}
-
 type ResidualTerritoryDelta = { amount: number; country: SnapshotCountry }
+type SnapshotIntervalContext = {
+  index: number
+  fromTurn: number
+  toTurn: number
+  previousById: Map<string, SnapshotCountry>
+  currentById: Map<string, SnapshotCountry>
+  previousIdentityByMovementId: Map<string, string>
+  currentIdentityByMovementId: Map<string, string>
+  deltas: Map<string, ResidualTerritoryDelta>
+  hasTerritorialMovement: boolean
+}
 
 function getSnapshotTerritoryDeltas(
   previous: SnapshotCountry[],
   current: SnapshotCountry[],
   knownBeforeCountryIds: Set<string> = new Set(),
+  previousById = new Map(previous.map((country) => [snapshotIdentityKey(country), country])),
 ): Map<string, ResidualTerritoryDelta> {
-  const previousById = new Map(previous.map((country) => [snapshotIdentityKey(country), country]))
   const deltas = new Map<string, ResidualTerritoryDelta>()
 
   for (const country of current) {
@@ -670,18 +859,26 @@ function inferSnapshotTerritoryTransfers(
   officialMovements: Movement[],
   observation: Pick<Movement, 'observedFromTurn' | 'observedFromSnapshotId' | 'observedToSnapshotId' | 'observedFromAt' | 'observedAt'>,
   knownBeforeCountryIds: Set<string> = new Set(),
+  intervalContext?: SnapshotIntervalContext,
 ): { movements: Movement[]; residualDeltas: Map<string, ResidualTerritoryDelta>; lossesFullyMatched: boolean } {
-  const deltas = getSnapshotTerritoryDeltas(previous, current, knownBeforeCountryIds)
-  const previousById = new Map(previous.map((country) => [snapshotIdentityKey(country), country]))
-  const currentById = new Map(current.map((country) => [snapshotIdentityKey(country), country]))
-  const allIntervalCountries = [...previous, ...current]
+  const deltas = intervalContext?.deltas ?? getSnapshotTerritoryDeltas(previous, current, knownBeforeCountryIds)
+  const previousById = intervalContext?.previousById ?? new Map(previous.map((country) => [snapshotIdentityKey(country), country]))
+  const currentById = intervalContext?.currentById ?? new Map(current.map((country) => [snapshotIdentityKey(country), country]))
+  const resolveIdentity = (movementId: string): string => {
+    if (intervalContext) {
+      return intervalContext.previousIdentityByMovementId.get(movementId)
+        ?? intervalContext.currentIdentityByMovementId.get(movementId)
+        ?? movementId
+    }
+    return buildSnapshotIdentityLookup(previous, current).get(movementId) ?? movementId
+  }
   const explainedGains = new Map<string, number>()
   const explainedLosses = new Map<string, number>()
 
   for (const movement of officialMovements) {
     if (movement.outcome !== 'victory' || movement.amount <= 0) continue
-    const toIdentity = resolveSnapshotIdentityKey(movement.toId, allIntervalCountries)
-    const fromIdentity = resolveSnapshotIdentityKey(movement.fromId, allIntervalCountries)
+    const toIdentity = resolveIdentity(movement.toId)
+    const fromIdentity = resolveIdentity(movement.fromId)
     explainedGains.set(toIdentity, (explainedGains.get(toIdentity) ?? 0) + movement.amount)
     explainedLosses.set(fromIdentity, (explainedLosses.get(fromIdentity) ?? 0) + movement.amount)
   }
@@ -761,68 +958,125 @@ function inferSnapshotTerritoryTransfers(
   // pays peuvent être la source ou la destination d'un même montant, les seuls
   // snapshots ne permettent pas de choisir sans inventer une transaction.
   while (true) {
-    const uniquePairs: Array<{ lossId: string; gainId: string }> = []
-    for (const [lossId, loss] of availableLosses) {
-      const matchingGains = [...availableGains.entries()].filter(([, gain]) =>
-        Math.abs(Math.abs(loss.amount) - gain.amount) <= 0.01,
-      )
-      if (matchingGains.length !== 1) continue
-      const [gainId] = matchingGains[0]
-      const matchingLosses = [...availableLosses.entries()].filter(([, candidate]) =>
-        Math.abs(Math.abs(candidate.amount) - availableGains.get(gainId)!.amount) <= 0.01,
-      )
-      if (matchingLosses.length === 1) uniquePairs.push({ lossId, gainId })
+    const gainsByAmount = new Map<number, string[]>()
+    const lossesByAmount = new Map<number, string[]>()
+    const gainMatchByLoss = new Map<string, { count: number; gainId?: string }>()
+    const lossMatchByGain = new Map<string, { count: number; lossId?: string }>()
+    for (const [gainId, gain] of availableGains) {
+      const key = Math.round(gain.amount)
+      const bucket = gainsByAmount.get(key) ?? []
+      bucket.push(gainId)
+      gainsByAmount.set(key, bucket)
     }
-    if (uniquePairs.length === 0) break
-    const selectedPair = uniquePairs[0]
+    for (const [lossId, loss] of availableLosses) {
+      const key = Math.round(Math.abs(loss.amount))
+      const bucket = lossesByAmount.get(key) ?? []
+      bucket.push(lossId)
+      lossesByAmount.set(key, bucket)
+    }
+    // Les superficies résiduelles sont entières (les deltas sont arrondis au
+    // km²). Une correspondance à 0,01 km² près est donc une égalité de bucket.
+    // On passe de L×G comparaisons à deux index linéaires.
+    for (const [lossId, loss] of availableLosses) {
+      const key = Math.round(Math.abs(loss.amount))
+      const matchingGains = gainsByAmount.get(key) ?? []
+      if (matchingGains.length === 0) continue
+      gainMatchByLoss.set(lossId, matchingGains.length === 1
+        ? { count: 1, gainId: matchingGains[0] }
+        : { count: 2 })
+      for (const gainId of matchingGains) {
+        const matchingLosses = lossesByAmount.get(Math.round(availableGains.get(gainId)!.amount)) ?? []
+        lossMatchByGain.set(gainId, matchingLosses.length === 1
+          ? { count: 1, lossId: matchingLosses[0] }
+          : { count: 2 })
+      }
+    }
+    let selectedPair: { lossId: string; gainId: string } | null = null
+    for (const [lossId, match] of gainMatchByLoss) {
+      if (match.count !== 1 || !match.gainId) continue
+      const reverse = lossMatchByGain.get(match.gainId)
+      if (reverse?.count === 1 && reverse.lossId === lossId) {
+        selectedPair = { lossId, gainId: match.gainId }
+        break
+      }
+    }
+    if (!selectedPair) break
     pair(selectedPair.lossId, selectedPair.gainId)
   }
 
-  // Certains échanges sont ventilés entre plusieurs pays. Première passe :
-  // combinaison unique et quasi exacte (écart maximal de 0,01 km²). Les
-  // combinaisons ambiguës restent en attente plutôt que d'inventer une source.
-  const findUniqueSubset = (
-    target: number,
+  // Certains échanges sont ventilés entre plusieurs pays. On énumère les
+  // sous-ensembles une seule fois (au plus 2^12 combinaisons) et on indexe les
+  // sommes. C'est nettement moins coûteux qu'une DP Map clonée à chaque candidat,
+  // tout en identifiant les sommes ambiguës sans construire de tableaux d'IDs.
+  const findUniqueSubsets = (
+    targets: Map<string, number>,
     candidates: Array<[string, ResidualTerritoryDelta]>,
     toleranceKm2 = 0.01,
-  ): string[] | null => {
-    const scale = 1
-    const targetUnits = Math.round(target * scale)
-    const toleranceUnits = Math.round(toleranceKm2 * scale)
-    const maxUnits = targetUnits + toleranceUnits
-    const states = new Map<number, string[][]>([[0, [[]]]])
-    for (const [id, item] of candidates) {
-      const amountUnits = Math.round(Math.abs(item.amount) * scale)
-      if (amountUnits <= 0 || amountUnits > maxUnits) continue
-      const priorStates = [...states.entries()]
-      for (const [sum, combinations] of priorStates) {
-        const nextSum = sum + amountUnits
-        if (nextSum > maxUnits) continue
-        const existing = states.get(nextSum) ?? []
-        for (const combination of combinations) {
-          if (existing.length >= 2) break
-          existing.push([...combination, id])
-        }
-        if (existing.length) states.set(nextSum, existing.slice(0, 2))
+  ): Map<string, string[]> => {
+    const matches = new Map<string, string[]>()
+    const candidateCount = candidates.length
+    if (targets.size === 0 || candidateCount < 2 || candidateCount > 12) return matches
+
+    const toleranceUnits = Math.round(toleranceKm2)
+    const targetUnits = new Map([...targets].map(([id, value]) => [id, Math.round(Math.abs(value))]))
+    const maxUnits = Math.max(...targetUnits.values()) + toleranceUnits
+    const amounts = candidates.map(([, item]) => Math.round(Math.abs(item.amount)))
+    const subsetSums = new Int32Array(1 << candidateCount)
+    const subsetSizes = new Uint8Array(1 << candidateCount)
+    // Pour chaque somme, on ne conserve que l'unicité et le masque du seul
+    // sous-ensemble trouvé. Deux combinaisons suffisent à déclarer l'ambiguïté.
+    const uniqueMaskBySum = new Map<number, number>()
+    const ambiguousSums = new Set<number>()
+
+    for (let mask = 1; mask < subsetSums.length; mask += 1) {
+      const bit = 31 - Math.clz32(mask & -mask)
+      const previousMask = mask & (mask - 1)
+      const sum = subsetSums[previousMask] + amounts[bit]
+      const size = subsetSizes[previousMask] + 1
+      subsetSums[mask] = sum
+      subsetSizes[mask] = size
+      if (size < 2 || sum <= 0 || sum > maxUnits) continue
+      if (ambiguousSums.has(sum)) continue
+      if (uniqueMaskBySum.has(sum)) {
+        uniqueMaskBySum.delete(sum)
+        ambiguousSums.add(sum)
+      } else {
+        uniqueMaskBySum.set(sum, mask)
       }
-      if (states.size > 25000) return null
     }
-    const matching = [...states.entries()]
-      .filter(([sum, combinations]) => Math.abs(sum - targetUnits) <= toleranceUnits)
-      .flatMap(([, combinations]) => combinations.filter((combination) => combination.length >= 2))
-    const unique = new Map(matching.map((combination) => [combination.slice().sort().join('|'), combination]))
-    return unique.size === 1 ? [...unique.values()][0] : null
+
+    for (const [targetId, target] of targetUnits) {
+      let uniqueMask = 0
+      let matchCount = 0
+      const minSum = Math.max(1, target - toleranceUnits)
+      const maxSumForTarget = target + toleranceUnits
+      for (let sum = minSum; sum <= maxSumForTarget; sum += 1) {
+        if (ambiguousSums.has(sum)) {
+          matchCount = 2
+          break
+        }
+        const mask = uniqueMaskBySum.get(sum)
+        if (mask === undefined) continue
+        matchCount += 1
+        if (matchCount > 1) break
+        uniqueMask = mask
+      }
+      if (matchCount !== 1) continue
+      const ids: string[] = []
+      for (let index = 0; index < candidateCount; index += 1) {
+        if ((uniqueMask & (1 << index)) !== 0) ids.push(candidates[index][0])
+      }
+      matches.set(targetId, ids)
+    }
+    return matches
   }
 
   let groupedPairingProgress = true
   while (groupedPairingProgress) {
     groupedPairingProgress = false
 
-    const lossMatches = new Map<string, string[]>()
-    for (const [lossId, loss] of availableLosses) {
-      const subset = findUniqueSubset(Math.abs(loss.amount), [...availableGains.entries()], 0)
-      if (subset) lossMatches.set(lossId, subset)
-    }
+    const lossTargets = new Map([...availableLosses].map(([id, loss]) => [id, Math.abs(loss.amount)]))
+    const lossMatches = findUniqueSubsets(lossTargets, [...availableGains.entries()], 0)
     const gainUsage = new Map<string, number>()
     for (const subset of lossMatches.values()) {
       for (const gainId of subset) gainUsage.set(gainId, (gainUsage.get(gainId) ?? 0) + 1)
@@ -833,11 +1087,8 @@ function inferSnapshotTerritoryTransfers(
       groupedPairingProgress = true
     }
 
-    const gainMatches = new Map<string, string[]>()
-    for (const [gainId, gain] of availableGains) {
-      const subset = findUniqueSubset(gain.amount, [...availableLosses.entries()], 0)
-      if (subset) gainMatches.set(gainId, subset)
-    }
+    const gainTargets = new Map([...availableGains].map(([id, gain]) => [id, gain.amount]))
+    const gainMatches = findUniqueSubsets(gainTargets, [...availableLosses.entries()], 0)
     const lossUsage = new Map<string, number>()
     for (const subset of gainMatches.values()) {
       for (const lossId of subset) lossUsage.set(lossId, (lossUsage.get(lossId) ?? 0) + 1)
@@ -856,18 +1107,33 @@ function inferSnapshotTerritoryTransfers(
   while (assumedProgress) {
     assumedProgress = false
     const candidates: Array<{ lossId: string; gainId: string; difference: number }> = []
+    const lossCandidateCounts = new Map<string, number>()
+    const gainCandidateCounts = new Map<string, number>()
+    const gainsByRoundedAmount = new Map<number, Array<[string, ResidualTerritoryDelta]>>()
+    for (const [gainId, gain] of availableGains) {
+      const key = Math.round(gain.amount)
+      const bucket = gainsByRoundedAmount.get(key) ?? []
+      bucket.push([gainId, gain])
+      gainsByRoundedAmount.set(key, bucket)
+    }
     for (const [lossId, loss] of availableLosses) {
-      for (const [gainId, gain] of availableGains) {
-        const difference = Math.abs(Math.abs(loss.amount) - gain.amount)
-        if (difference > TERRITORY_MOVEMENT_TOLERANCE_KM2 || difference <= 0.01) continue
-        candidates.push({ lossId, gainId, difference })
+      const lossAmount = Math.abs(loss.amount)
+      const rounded = Math.round(lossAmount)
+      for (let key = rounded - 1; key <= rounded + 1; key += 1) {
+        for (const [gainId, gain] of gainsByRoundedAmount.get(key) ?? []) {
+          const difference = Math.abs(lossAmount - gain.amount)
+          if (difference > TERRITORY_MOVEMENT_TOLERANCE_KM2 || difference <= 0.01) continue
+          candidates.push({ lossId, gainId, difference })
+          lossCandidateCounts.set(lossId, (lossCandidateCounts.get(lossId) ?? 0) + 1)
+          gainCandidateCounts.set(gainId, (gainCandidateCounts.get(gainId) ?? 0) + 1)
+        }
       }
     }
-    candidates.sort((a, b) => a.difference - b.difference)
-    const selected = candidates.find((candidate) =>
-      candidates.filter((other) => other.lossId === candidate.lossId).length === 1
-      && candidates.filter((other) => other.gainId === candidate.gainId).length === 1,
-    )
+    let selected: { lossId: string; gainId: string; difference: number } | null = null
+    for (const candidate of candidates) {
+      if (lossCandidateCounts.get(candidate.lossId) !== 1 || gainCandidateCounts.get(candidate.gainId) !== 1) continue
+      if (!selected || candidate.difference < selected.difference) selected = candidate
+    }
     if (selected) {
       pair(selected.lossId, selected.gainId, 'assumed')
       assumedProgress = true
@@ -879,11 +1145,8 @@ function inferSnapshotTerritoryTransfers(
   let assumedGroupedProgress = true
   while (assumedGroupedProgress) {
     assumedGroupedProgress = false
-    const lossMatches = new Map<string, string[]>()
-    for (const [lossId, loss] of availableLosses) {
-      const subset = findUniqueSubset(Math.abs(loss.amount), [...availableGains.entries()], TERRITORY_MOVEMENT_TOLERANCE_KM2)
-      if (subset) lossMatches.set(lossId, subset)
-    }
+    const lossTargets = new Map([...availableLosses].map(([id, loss]) => [id, Math.abs(loss.amount)]))
+    const lossMatches = findUniqueSubsets(lossTargets, [...availableGains.entries()], TERRITORY_MOVEMENT_TOLERANCE_KM2)
     const gainUsage = new Map<string, number>()
     for (const subset of lossMatches.values()) for (const gainId of subset) gainUsage.set(gainId, (gainUsage.get(gainId) ?? 0) + 1)
     for (const [lossId, subset] of lossMatches) {
@@ -892,11 +1155,8 @@ function inferSnapshotTerritoryTransfers(
       assumedGroupedProgress = true
     }
 
-    const gainMatches = new Map<string, string[]>()
-    for (const [gainId, gain] of availableGains) {
-      const subset = findUniqueSubset(gain.amount, [...availableLosses.entries()], TERRITORY_MOVEMENT_TOLERANCE_KM2)
-      if (subset) gainMatches.set(gainId, subset)
-    }
+    const gainTargets = new Map([...availableGains].map(([id, gain]) => [id, gain.amount]))
+    const gainMatches = findUniqueSubsets(gainTargets, [...availableLosses.entries()], TERRITORY_MOVEMENT_TOLERANCE_KM2)
     const lossUsage = new Map<string, number>()
     for (const subset of gainMatches.values()) for (const lossId of subset) lossUsage.set(lossId, (lossUsage.get(lossId) ?? 0) + 1)
     for (const [gainId, subset] of gainMatches) {
@@ -935,17 +1195,25 @@ function inferSnapshotTerritoryTransfers(
     for (const [lossId] of lossOrder) {
       while (availableLosses.has(lossId)) {
         const loss = availableLosses.get(lossId)!
-        const candidates = [...availableGains.entries()].filter(([, gain]) => gain.amount > 0)
-        if (!candidates.length) break
-        candidates.sort((a, b) => {
-          const evidence = counterEvidence(lossId, b[0]) - counterEvidence(lossId, a[0])
-          if (evidence) return evidence
-          const difference = Math.abs(Math.abs(loss.amount) - a[1].amount)
-            - Math.abs(Math.abs(loss.amount) - b[1].amount)
-          return difference || a[0].localeCompare(b[0])
-        })
-        const [gainId] = candidates[0]
-        pair(lossId, gainId, counterEvidence(lossId, gainId) === 2 ? 'certain_pending' : 'assumed')
+        let bestGainId: string | null = null
+        let bestEvidence = -1
+        let bestDifference = Number.POSITIVE_INFINITY
+        for (const [gainId, gain] of availableGains) {
+          if (gain.amount <= 0) continue
+          const evidence = counterEvidence(lossId, gainId)
+          const difference = Math.abs(Math.abs(loss.amount) - gain.amount)
+          if (
+            evidence > bestEvidence
+            || (evidence === bestEvidence && difference < bestDifference)
+            || (evidence === bestEvidence && difference === bestDifference && bestGainId !== null && gainId.localeCompare(bestGainId) < 0)
+          ) {
+            bestGainId = gainId
+            bestEvidence = evidence
+            bestDifference = difference
+          }
+        }
+        if (!bestGainId) break
+        pair(lossId, bestGainId, bestEvidence === 2 ? 'certain_pending' : 'assumed')
       }
     }
   }
@@ -954,83 +1222,6 @@ function inferSnapshotTerritoryTransfers(
   for (const [id, item] of availableGains) residualDeltas.set(id, item)
   for (const [id, item] of availableLosses) residualDeltas.set(id, item)
   return { movements, residualDeltas, lossesFullyMatched }
-}
-
-function allocateExpeditionBankTerritory(
-  residualDeltas: Map<string, ResidualTerritoryDelta>,
-  bankBalances: Map<string, number>,
-  turn: number,
-  previousTurn: number,
-  observation: Pick<Movement, 'observedFromTurn' | 'observedFromSnapshotId' | 'observedToSnapshotId' | 'observedFromAt' | 'observedAt'>,
-  lossesFullyMatched = false,
-): Movement[] {
-  const movements: Movement[] = []
-
-  // Verrou dur : aucune expédition n'est imputée si une perte reste sans
-  // destinataire, ou si le volume de gains était insuffisant pour la couvrir.
-  if (!lossesFullyMatched) return movements
-
-  const positiveByAlliance = new Map<string, Array<[string, ResidualTerritoryDelta]>>()
-  for (const [countryId, item] of residualDeltas) {
-    if (item.amount <= TERRITORY_MOVEMENT_EPSILON_KM2 || !item.country.alliance_id) continue
-    const members = positiveByAlliance.get(item.country.alliance_id) ?? []
-    members.push([countryId, item])
-    positiveByAlliance.set(item.country.alliance_id, members)
-  }
-
-  for (const [allianceId, members] of positiveByAlliance) {
-    const available = bankBalances.get(allianceId) ?? 0
-    const totalGain = members.reduce((sum, [, item]) => sum + item.amount, 0)
-    const allocatable = Math.min(available, totalGain)
-    if (allocatable <= TERRITORY_MOVEMENT_EPSILON_KM2 || totalGain <= TERRITORY_MOVEMENT_EPSILON_KM2) continue
-
-    // Si plusieurs pays ont des gains résiduels et que la banque ne suffit pas
-    // à les couvrir intégralement, la part reconnue est répartie au prorata de
-    // leurs gains observés. Les parts inférieures au seuil de détection ne sont
-    // pas forcées sur un autre bénéficiaire ; elles restent dans la banque.
-    let plannedTotal = 0
-    let allocatedTotal = 0
-    for (let index = 0; index < members.length; index += 1) {
-      const [countryId, item] = members[index]
-      const isLastMember = index === members.length - 1
-      const proportionalAmount = isLastMember
-        ? allocatable - plannedTotal
-        : Math.floor(allocatable * (item.amount / totalGain))
-      const plannedAmount = Math.min(Math.round(item.amount), Math.max(0, Math.floor(proportionalAmount)))
-      plannedTotal += plannedAmount
-      if (plannedAmount <= 0) continue
-
-      const allianceName = normalizedAllianceName(item.country.alliance_name)
-      movements.push({
-        turn,
-        observedFromTurn: previousTurn,
-        fromId: EXPEDITION_SOURCE_ID,
-        fromName: 'Expédition',
-        fromAllianceId: null,
-        fromAllianceName: 'Expédition',
-        toId: countryId,
-        toName: item.country.country_name,
-        toAllianceId: allianceId,
-        toAllianceName: allianceName,
-        amount: plannedAmount,
-        outcome: 'expedition',
-        source: 'expedition',
-        classification: 'expedition',
-        expeditionAction: 'allocation',
-        ...observation,
-      })
-      allocatedTotal += plannedAmount
-
-      const unexplainedRemainder = Math.round(item.amount) - plannedAmount
-      if (unexplainedRemainder <= 0) residualDeltas.delete(countryId)
-      else residualDeltas.set(countryId, { ...item, amount: unexplainedRemainder })
-    }
-
-    if (allocatedTotal > 0) {
-      bankBalances.set(allianceId, Math.max(0, available - allocatedTotal))
-    }
-  }
-  return movements
 }
 
 function buildUnattributedSnapshotMovements(
@@ -1094,7 +1285,7 @@ function deduplicateMovements(movements: Movement[]): Movement[] {
     const observationKey = movement.observedFromSnapshotId && movement.observedToSnapshotId
       ? `${movement.observedFromSnapshotId}>${movement.observedToSnapshotId}`
       : 'timeline'
-    const key = `${movement.turn}:${normalizeCountryName(movement.fromName)}>${normalizeCountryName(movement.toName)}:${movement.amount}:${movement.outcome}:${movement.source}:${movement.expeditionAction ?? ''}:${observationKey}`
+    const key = `${movement.turn}:${normalizeCountryName(movement.fromName)}>${normalizeCountryName(movement.toName)}:${movement.amount}:${movement.outcome}:${movement.source}:${observationKey}`
     if (seen.has(key)) return false
     seen.add(key)
     return true
@@ -1104,9 +1295,59 @@ function deduplicateMovements(movements: Movement[]): Movement[] {
 function assignOfficialMovementsToSnapshotIntervals(
   officialMovements: Movement[],
   snapshotRuns: SnapshotRun[],
-): { byInterval: Map<number, Movement[]>; unassigned: Movement[] } {
+): { byInterval: Map<number, Movement[]>; unassigned: Movement[]; intervals: Map<number, SnapshotIntervalContext> } {
   const byInterval = new Map<number, Movement[]>()
   const unassigned: Movement[] = []
+  const intervals = new Map<number, SnapshotIntervalContext>()
+  if (snapshotRuns.length < 2) return { byInterval, unassigned: [...officialMovements], intervals }
+
+  // Prépare une seule fois les deltas et les index d'identité de chaque intervalle.
+  // Avant ce correctif, chaque guerre recalculait les deltas et reconstruisait
+  // tous les identifiants des captures antérieures : O(guerres × captures² × pays).
+  const knownBefore = new Set<string>(snapshotRuns[0].knownCountryIds.map((id) => `country:${id}`))
+  // Indexer chaque capture une seule fois : le même index sert d'abord comme
+  // capture courante, puis comme capture précédente à l'intervalle suivant.
+  // Cela évite de reconstruire plusieurs Maps identiques pour chaque intervalle.
+  const runIndexes = snapshotRuns.map((run) => {
+    const byId = new Map<string, SnapshotCountry>()
+    const identityByMovementId = new Map<string, string>()
+    for (const country of run.countries) {
+      const identity = snapshotIdentityKey(country)
+      byId.set(identity, country)
+      const movementId = snapshotMovementId(country)
+      if (!identityByMovementId.has(movementId)) identityByMovementId.set(movementId, identity)
+      const countryId = String(country.country_id)
+      if (!identityByMovementId.has(countryId)) identityByMovementId.set(countryId, identity)
+    }
+    return { byId, identityByMovementId }
+  })
+  for (let index = 1; index < snapshotRuns.length; index += 1) {
+    const previous = snapshotRuns[index - 1]
+    const current = snapshotRuns[index]
+    const previousIndex = runIndexes[index - 1]
+    const currentIndex = runIndexes[index]
+    const deltas = getSnapshotTerritoryDeltas(previous.countries, current.countries, knownBefore, previousIndex.byId)
+    const hasTerritorialMovement = [...deltas.values()].some(
+      (delta) => Math.abs(delta.amount) > TERRITORY_MOVEMENT_EPSILON_KM2,
+    )
+    intervals.set(index, {
+      index,
+      fromTurn: previous.gameTurn,
+      toTurn: current.gameTurn,
+      previousById: previousIndex.byId,
+      currentById: currentIndex.byId,
+      previousIdentityByMovementId: previousIndex.identityByMovementId,
+      currentIdentityByMovementId: currentIndex.identityByMovementId,
+      deltas,
+      hasTerritorialMovement,
+    })
+    for (const id of current.knownCountryIds) knownBefore.add(`country:${id}`)
+  }
+
+  const orderedIntervals = [...intervals.values()]
+  const intervalTurnsAreMonotonic = orderedIntervals.every((interval, index) =>
+    index === 0 || interval.toTurn >= orderedIntervals[index - 1].toTurn,
+  )
 
   for (const movement of officialMovements) {
     if (movement.outcome !== 'victory' || movement.amount <= 0) {
@@ -1114,25 +1355,34 @@ function assignOfficialMovementsToSnapshotIntervals(
       continue
     }
 
-    const candidates: Array<{ index: number; score: number }> = []
-    for (let index = 1; index < snapshotRuns.length; index += 1) {
-      const previous = snapshotRuns[index - 1]
-      const current = snapshotRuns[index]
-      if (movement.turn < previous.gameTurn || movement.turn > current.gameTurn) continue
+    let bestIndex: number | null = null
+    let bestScore = Number.POSITIVE_INFINITY
+    let isCoveredBySnapshots = false
+    // Les intervalles sont ordonnés et leurs bornes sont monotones. On cherche
+    // par dichotomie le premier dont la borne haute atteint le tour de la guerre,
+    // puis on ne parcourt que les éventuels intervalles chevauchants de ce tour.
+    let low = 0
+    let high = orderedIntervals.length
+    if (intervalTurnsAreMonotonic) {
+      while (low < high) {
+        const middle = (low + high) >>> 1
+        if (orderedIntervals[middle].toTurn < movement.turn) low = middle + 1
+        else high = middle
+      }
+    }
+    const firstCandidateIndex = intervalTurnsAreMonotonic ? low : 0
+    for (let intervalIndex = firstCandidateIndex; intervalIndex < orderedIntervals.length; intervalIndex += 1) {
+      const interval = orderedIntervals[intervalIndex]
+      if (intervalTurnsAreMonotonic && interval.fromTurn > movement.turn) break
+      if (movement.turn < interval.fromTurn || movement.turn > interval.toTurn) continue
+      isCoveredBySnapshots = true
 
-      const knownBeforeInterval = new Set(
-        snapshotRuns.slice(0, index).flatMap((run) => run.knownCountryIds.map((id) => `country:${id}`)),
-      )
-      const intervalDeltas = getSnapshotTerritoryDeltas(previous.countries, current.countries, knownBeforeInterval)
-      const intervalCountries = [...previous.countries, ...current.countries]
-      const fromIdentity = resolveSnapshotIdentityKey(movement.fromId, intervalCountries)
-      const toIdentity = resolveSnapshotIdentityKey(movement.toId, intervalCountries)
-      const fromDelta = intervalDeltas.get(fromIdentity)?.amount ?? null
-      const toDelta = intervalDeltas.get(toIdentity)?.amount ?? null
-
-      // Une partie peut sortir du classement pendant l'intervalle. La variation
-      // de l'autre partie suffit alors à rattacher la guerre au snapshot, sans
-      // transformer la superficie entière du pays absent en perte.
+      const fromIdentity = interval.previousIdentityByMovementId.get(movement.fromId)
+        ?? interval.currentIdentityByMovementId.get(movement.fromId) ?? movement.fromId
+      const toIdentity = interval.previousIdentityByMovementId.get(movement.toId)
+        ?? interval.currentIdentityByMovementId.get(movement.toId) ?? movement.toId
+      const fromDelta = interval.deltas.get(fromIdentity)?.amount ?? null
+      const toDelta = interval.deltas.get(toIdentity)?.amount ?? null
       const sourceMatches = fromDelta !== null && fromDelta < -TERRITORY_MOVEMENT_TOLERANCE_KM2
       const targetMatches = toDelta !== null && toDelta > TERRITORY_MOVEMENT_TOLERANCE_KM2
       if (!sourceMatches && !targetMatches) continue
@@ -1147,31 +1397,26 @@ function assignOfficialMovementsToSnapshotIntervals(
           : movement.amount + Math.abs(delta)
       }
       const score = scoreDelta(fromDelta, 'negative') + scoreDelta(toDelta, 'positive')
-      candidates.push({ index, score })
+      // L'ancien tri sélectionnait le score minimum puis l'index le plus récent.
+      if (score < bestScore || (score === bestScore && interval.index > (bestIndex ?? -1))) {
+        bestScore = score
+        bestIndex = interval.index
+      }
     }
 
-    if (candidates.length) {
-      candidates.sort((a, b) => a.score - b.score || b.index - a.index)
-      const index = candidates[0].index
-      byInterval.set(index, [...(byInterval.get(index) ?? []), movement])
+    if (bestIndex !== null) {
+      const existing = byInterval.get(bestIndex)
+      if (existing) existing.push(movement)
+      else byInterval.set(bestIndex, [movement])
       continue
     }
 
-    // Sans variation concordante chez au moins un des deux protagonistes,
-    // le cycle seul ne permet pas de choisir une paire de captures : plusieurs
-    // captures peuvent exister dans le même cycle. Si le cycle est couvert par
-    // l'historique, les captures alimentent déjà les graphiques ; on ne rattache
-    // donc pas la guerre à un intervalle arbitraire et on ne l'ajoute pas une
-    // seconde fois. Hors de toute couverture, la chronologie reste la source.
-    const isCoveredBySnapshots = snapshotRuns.some((run, runIndex) =>
-      runIndex > 0
-      && movement.turn >= snapshotRuns[runIndex - 1].gameTurn
-      && movement.turn <= run.gameTurn,
-    )
+    // Sans variation concordante, une guerre couverte par les snapshots ne doit
+    // pas être ajoutée une seconde fois. Hors couverture, la chronologie prévaut.
     if (!isCoveredBySnapshots) unassigned.push(movement)
   }
 
-  return { byInterval, unassigned }
+  return { byInterval, unassigned, intervals }
 }
 
 function snapshotIdentityKey(country: SnapshotCountry): string {
@@ -1185,12 +1430,25 @@ function snapshotMovementId(country: SnapshotCountry): string {
   return String(country.player_id ?? country.country_id)
 }
 
-function resolveSnapshotIdentityKey(movementId: string, countries: SnapshotCountry[]): string {
-  const country = countries.find((item) =>
-    snapshotMovementId(item) === movementId || String(item.country_id) === movementId,
-  )
-  return country ? snapshotIdentityKey(country) : movementId
+function buildSnapshotIdentityLookup(
+  previous: SnapshotCountry[],
+  current: SnapshotCountry[] = [],
+): Map<string, string> {
+  const lookup = new Map<string, string>()
+  const addCountries = (countries: SnapshotCountry[]) => {
+    for (const country of countries) {
+      const identity = snapshotIdentityKey(country)
+      const movementId = snapshotMovementId(country)
+      const countryId = String(country.country_id)
+      if (!lookup.has(movementId)) lookup.set(movementId, identity)
+      if (!lookup.has(countryId)) lookup.set(countryId, identity)
+    }
+  }
+  addCountries(previous)
+  addCountries(current)
+  return lookup
 }
+
 function accumulateOfficialMovementChanges(
   gains: Map<string, TerritoryChange>,
   losses: Map<string, TerritoryChange>,
@@ -1204,7 +1462,6 @@ function accumulateOfficialMovementChanges(
       allianceId: movement.toAllianceId,
       allianceName: movement.toAllianceName,
       amount: movement.amount,
-      expeditionAmount: 0,
       battleDelta: 0,
       counterpart: movement.fromName,
       attributed: true,
@@ -1216,7 +1473,6 @@ function accumulateOfficialMovementChanges(
       allianceId: movement.fromAllianceId,
       allianceName: movement.fromAllianceName,
       amount: movement.amount,
-      expeditionAmount: 0,
       battleDelta: 0,
       counterpart: movement.toName,
       attributed: true,
@@ -1231,47 +1487,43 @@ function summarizeTerritorialChanges(
   knownMovements: Movement[],
   turn: number,
   knownBeforeCountryIds: Set<string> = new Set(),
+  intervalContext?: SnapshotIntervalContext,
 ) {
-  const previousByCountry = new Map(previous.map((country) => [snapshotIdentityKey(country), country]))
-  const currentByCountry = new Map(current.map((country) => [snapshotIdentityKey(country), country]))
-  const deltasById = getSnapshotTerritoryDeltas(previous, current, knownBeforeCountryIds)
+  const previousByCountry = intervalContext?.previousById ?? new Map(previous.map((country) => [snapshotIdentityKey(country), country]))
+  const currentByCountry = intervalContext?.currentById ?? new Map(current.map((country) => [snapshotIdentityKey(country), country]))
+  const deltasById = intervalContext?.deltas ?? getSnapshotTerritoryDeltas(previous, current, knownBeforeCountryIds, previousByCountry)
   const explainedGainTotals = new Map<string, number>()
-  const explainedExpeditionGainTotals = new Map<string, number>()
   const explainedLossTotals = new Map<string, number>()
   const gainCounterparts = new Map<string, Set<string>>()
   const lossCounterparts = new Map<string, Set<string>>()
-  const metadataById = new Map<string, SnapshotCountry>()
-  const allSnapshotCountries = [...previous, ...current]
-  for (const country of allSnapshotCountries) metadataById.set(snapshotIdentityKey(country), country)
+  const metadataById = new Map<string, SnapshotCountry>(previousByCountry)
+  for (const [id, country] of currentByCountry) metadataById.set(id, country)
+  const resolveIdentity = (movementId: string): string => {
+    if (intervalContext) {
+      return intervalContext.previousIdentityByMovementId.get(movementId)
+        ?? intervalContext.currentIdentityByMovementId.get(movementId)
+        ?? movementId
+    }
+    return buildSnapshotIdentityLookup(previous, current).get(movementId) ?? movementId
+  }
 
   const explainedMovements = knownMovements.filter((movement) =>
     movement.amount > 0 && (
       movement.outcome === 'victory'
       || movement.outcome === 'exchange'
-      || (movement.outcome === 'expedition' && movement.expeditionAction === 'allocation')
     ),
   )
   for (const movement of explainedMovements) {
-    const toIdentity = resolveSnapshotIdentityKey(movement.toId, allSnapshotCountries)
-    const fromIdentity = resolveSnapshotIdentityKey(movement.fromId, allSnapshotCountries)
+    const toIdentity = resolveIdentity(movement.toId)
+    const fromIdentity = resolveIdentity(movement.fromId)
     explainedGainTotals.set(toIdentity, (explainedGainTotals.get(toIdentity) ?? 0) + movement.amount)
-    if (movement.outcome === 'expedition' && movement.expeditionAction === 'allocation') {
-      explainedExpeditionGainTotals.set(
-        toIdentity,
-        (explainedExpeditionGainTotals.get(toIdentity) ?? 0) + movement.amount,
-      )
-    }
     const gainNames = gainCounterparts.get(toIdentity) ?? new Set<string>()
     gainNames.add(movement.fromName)
     gainCounterparts.set(toIdentity, gainNames)
-    // Le territoire d'expédition provient d'une banque externe aux pays :
-    // il explique le gain du bénéficiaire, mais ne crée aucune ligne de perte.
-    if (movement.outcome !== 'expedition') {
-      explainedLossTotals.set(fromIdentity, (explainedLossTotals.get(fromIdentity) ?? 0) + movement.amount)
-      const lossNames = lossCounterparts.get(fromIdentity) ?? new Set<string>()
-      lossNames.add(movement.toName)
-      lossCounterparts.set(fromIdentity, lossNames)
-    }
+    explainedLossTotals.set(fromIdentity, (explainedLossTotals.get(fromIdentity) ?? 0) + movement.amount)
+    const lossNames = lossCounterparts.get(fromIdentity) ?? new Set<string>()
+    lossNames.add(movement.toName)
+    lossCounterparts.set(fromIdentity, lossNames)
     if (!metadataById.has(toIdentity)) {
       metadataById.set(toIdentity, {
         game_turn: turn, country_id: movement.toId, player_id: movement.toId,
@@ -1280,7 +1532,7 @@ function summarizeTerritorialChanges(
         military_victories: null, military_defeats: null, population: null, research_points: null,
       })
     }
-    if (movement.outcome !== 'expedition' && !metadataById.has(fromIdentity)) {
+    if (!metadataById.has(fromIdentity)) {
       metadataById.set(fromIdentity, {
         game_turn: turn, country_id: movement.fromId, player_id: movement.fromId,
         country_name: movement.fromName, alliance_id: movement.fromAllianceId,
@@ -1315,7 +1567,6 @@ function summarizeTerritorialChanges(
       gains.push({
         countryId: snapshotMovementId(country), country: country.country_name, allianceId, allianceName,
         amount: gainAmount,
-        expeditionAmount: Math.min(gainAmount, explainedExpeditionGainTotals.get(id) ?? 0),
         battleDelta,
         counterpart: gainCounterparts.get(id) ? [...gainCounterparts.get(id)!].join(', ') : null,
         attributed: explainedGain > 0 && gainAmount <= explainedGain + TERRITORY_MOVEMENT_EPSILON_KM2,
@@ -1326,8 +1577,7 @@ function summarizeTerritorialChanges(
       losses.push({
         countryId: snapshotMovementId(country), country: country.country_name, allianceId, allianceName,
         amount: lossAmount,
-        expeditionAmount: 0,
-        battleDelta: old && currentCountry ? n(currentCountry.military_defeats) - n(old.military_defeats) : 0,
+          battleDelta: old && currentCountry ? n(currentCountry.military_defeats) - n(old.military_defeats) : 0,
         counterpart: lossCounterparts.get(id) ? [...lossCounterparts.get(id)!].join(', ') : null,
         attributed: explainedLoss > 0 && lossAmount <= explainedLoss + TERRITORY_MOVEMENT_EPSILON_KM2,
         lastObservedTurn: turn,
@@ -1351,7 +1601,6 @@ function accumulateChanges(target: Map<string, TerritoryChange>, changes: Territ
       allianceId: change.allianceId,
       allianceName: change.allianceName,
       amount: previous.amount + change.amount,
-      expeditionAmount: previous.expeditionAmount + change.expeditionAmount,
       battleDelta: previous.battleDelta + change.battleDelta,
       counterpart: change.counterpart ?? previous.counterpart,
       attributed: previous.attributed || change.attributed,
@@ -1422,12 +1671,11 @@ function parseTimelineTerritoryAmount(raw: string): number {
   return Number.isFinite(amount) && amount > 0 ? amount : 0
 }
 
-function parseOfficialWarHistory(html: string): ParsedOfficialTimeline {
+export function parseOfficialWarHistory(html: string): ParsedOfficialTimeline {
   const text = extractVisibleTimelineText(html)
   const cycleMarkers = [...text.matchAll(/\bCycle(?:\s+actuel)?\s*:?\s+(\d+)\b/gi)]
   const wars: OfficialWar[] = []
   const aliases: OfficialCountryAlias[] = []
-  const expeditionAwards: OfficialExpeditionAward[] = []
 
   for (let cycleIndex = 0; cycleIndex < cycleMarkers.length; cycleIndex += 1) {
     const marker = cycleMarkers[cycleIndex]
@@ -1441,24 +1689,6 @@ function parseOfficialWarHistory(html: string): ParsedOfficialTimeline {
       const newName = rename[2]?.trim()
       if (oldName && newName) aliases.push({ oldName, newName, turn })
     }
-    const palmaresMarker = /Palmarès final des Terres Anciennes/i.exec(cycleSegment)
-    if (palmaresMarker) {
-      const start = (palmaresMarker.index ?? 0) + palmaresMarker[0].length
-      const afterPalmares = cycleSegment.slice(start)
-      const detailsIndex = afterPalmares.search(/\bDétails\b/i)
-      const awardText = detailsIndex >= 0 ? afterPalmares.slice(0, detailsIndex) : afterPalmares.slice(0, 1_500)
-      const entries = [...awardText.matchAll(/[•·]\s*([^:•·]+?)\s*:\s*([\d\s'’.,]+)\s*VP\s*\(\s*([\d\s'’.,]+)\s*km(?:²|2)\s*\)/gi)]
-      if (entries.length === 0) {
-        throw new Error(`Le palmarès des Terres Anciennes du cycle ${turn} ne contient aucune attribution d'alliance reconnue.`)
-      }
-      for (const entry of entries) {
-        const allianceName = entry[1]?.trim()
-        const amount = Math.round(parseTimelineTerritoryAmount(entry[3] ?? ''))
-        if (!allianceName || !Number.isFinite(amount) || amount < 0) continue
-        if (amount > TERRITORY_MOVEMENT_TOLERANCE_KM2) expeditionAwards.push({ turn, allianceName, amount })
-      }
-    }
-
     const warMarkers = [...cycleSegment.matchAll(/\bGuerre\s*:\s*/gi)]
 
     for (let warIndex = 0; warIndex < warMarkers.length; warIndex += 1) {
@@ -1469,11 +1699,17 @@ function parseOfficialWarHistory(html: string): ParsedOfficialTimeline {
       const victory = eventText.match(/Victoire\s+de\s+(.+?)\s+contre\s+(.+?)\s+après\s+\d+\s+cycles?\b/i)
 
       if (victory) {
+        const hasTerritoryLabel = /Territoire\s+conquis\s*:/i.test(eventText)
         const territoryMatch = eventText.match(/Territoire\s+conquis\s*:\s*([\d\s'’.,\u00a0\u202f]+)\s*km(?:²|2)/i)
-        if (!territoryMatch) {
-          throw new Error(`Le bilan de guerre du cycle ${turn} ne précise pas la superficie conquise : ${eventText.slice(0, 180)}`)
+        if (hasTerritoryLabel && !territoryMatch) {
+          throw new Error(`Le bilan de guerre du cycle ${turn} annonce un territoire conquis, mais sa superficie est illisible : ${eventText.slice(0, 180)}`)
         }
-        const territory = parseTimelineTerritoryAmount(territoryMatch[1])
+        // Une victoire militaire n'implique pas nécessairement une conquête.
+        // En l'absence de la mention "Territoire conquis", on conserve la guerre
+        // officielle avec un montant nul au lieu de rejeter toute la chronologie.
+        const territory = territoryMatch
+          ? parseTimelineTerritoryAmount(territoryMatch[1])
+          : 0
         wars.push({
           turn,
           outcome: 'victory',
@@ -1517,13 +1753,12 @@ function parseOfficialWarHistory(html: string): ParsedOfficialTimeline {
   return {
     wars: wars.sort((a, b) => b.turn - a.turn),
     aliases,
-    expeditionAwards: expeditionAwards.sort((a, b) => a.turn - b.turn),
   }
 }
 
 async function getOfficialWarHistory(): Promise<OfficialWarHistory> {
   if (officialTimelineCache && Date.now() - officialTimelineCache.fetchedAt < OFFICIAL_TIMELINE_CACHE_MS) {
-    return { wars: officialTimelineCache.wars, aliases: officialTimelineCache.aliases, expeditionAwards: officialTimelineCache.expeditionAwards, available: true, stale: false }
+    return { wars: officialTimelineCache.wars, aliases: officialTimelineCache.aliases, available: true, stale: false }
   }
 
   const controller = new AbortController()
@@ -1546,83 +1781,63 @@ async function getOfficialWarHistory(): Promise<OfficialWarHistory> {
   } catch (error) {
     if (officialTimelineCache) {
       console.warn('[World] Chronologie Anathas inaccessible ; utilisation du dernier historique en cache.', error)
-      return { wars: officialTimelineCache.wars, aliases: officialTimelineCache.aliases, expeditionAwards: officialTimelineCache.expeditionAwards, available: false, stale: true }
+      return { wars: officialTimelineCache.wars, aliases: officialTimelineCache.aliases, available: false, stale: true }
     }
     console.warn('[World] Impossible de charger la chronologie officielle Anathas.', error)
-    return { wars: [], aliases: [], expeditionAwards: [], available: false, stale: false }
+    return { wars: [], aliases: [], available: false, stale: false }
   } finally {
     clearTimeout(timeout)
   }
 }
 
+function buildSnapshotNameIndex(
+  snapshotsByTurn: Map<number, SnapshotCountry[]>,
+): Map<number, Map<string, SnapshotCountry>> {
+  const index = new Map<number, Map<string, SnapshotCountry>>()
+  for (const [turn, countries] of snapshotsByTurn) {
+    const byName = new Map<string, SnapshotCountry>()
+    for (const country of countries) {
+      const normalized = normalizeCountryName(country.country_name)
+      if (normalized && !byName.has(normalized)) byName.set(normalized, country)
+    }
+    index.set(turn, byName)
+  }
+  return index
+}
+
 function findSnapshotForCountryName(
   name: string,
   turn: number,
-  snapshotsByTurn: Map<number, SnapshotCountry[]>,
+  snapshotNameIndex: Map<number, Map<string, SnapshotCountry>>,
   turns: number[],
 ): SnapshotCountry | undefined {
   const normalized = normalizeCountryName(name)
   if (!normalized) return undefined
-  const exact = (snapshotsByTurn.get(turn) ?? []).find((country) => normalizeCountryName(country.country_name) === normalized)
+  const exact = snapshotNameIndex.get(turn)?.get(normalized)
   if (exact) return exact
 
-  // En cas de capture manquante sur le cycle de clôture, reprend le dernier nom
-  // connu à un cycle antérieur, ce qui gère aussi les pays renommés.
-  for (const candidateTurn of [...turns].filter((value) => value <= turn).sort((a, b) => b - a)) {
-    const match = (snapshotsByTurn.get(candidateTurn) ?? []).find((country) => normalizeCountryName(country.country_name) === normalized)
+  // Recherche binaire du premier tour strictement supérieur : le fallback
+  // conserve l'ordre historique (dernier tour antérieur, puis premier suivant)
+  // sans recréer deux tableaux filtrés/triés pour chaque protagoniste.
+  let low = 0
+  let high = turns.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (turns[middle] <= turn) low = middle + 1
+    else high = middle
+  }
+  for (let index = low - 1; index >= 0; index -= 1) {
+    const match = snapshotNameIndex.get(turns[index])?.get(normalized)
     if (match) return match
   }
-  // Si le pays a été renommé avant la première capture disponible après la
-  // guerre, une capture ultérieure permet encore de retrouver son identifiant.
-  for (const candidateTurn of [...turns].filter((value) => value > turn).sort((a, b) => a - b)) {
-    const match = (snapshotsByTurn.get(candidateTurn) ?? []).find((country) => normalizeCountryName(country.country_name) === normalized)
-    if (match) return match
-  }
-  return undefined
-}
-
-function findSnapshotForAllianceName(
-  name: string,
-  turn: number,
-  snapshotsByTurn: Map<number, SnapshotCountry[]>,
-  turns: number[],
-): SnapshotCountry | undefined {
-  const normalized = normalizeCountryName(name)
-  if (!normalized) return undefined
-  const matches = (candidateTurn: number) => (snapshotsByTurn.get(candidateTurn) ?? []).find((country) =>
-    country.alliance_id && normalizeCountryName(country.alliance_name ?? '') === normalized,
-  )
-  const atTurn = matches(turn)
-  if (atTurn) return atTurn
-  for (const candidateTurn of [...turns].filter((value) => value <= turn).sort((a, b) => b - a)) {
-    const match = matches(candidateTurn)
-    if (match) return match
-  }
-  for (const candidateTurn of [...turns].filter((value) => value > turn).sort((a, b) => a - b)) {
-    const match = matches(candidateTurn)
+  for (let index = low; index < turns.length; index += 1) {
+    const match = snapshotNameIndex.get(turns[index])?.get(normalized)
     if (match) return match
   }
   return undefined
 }
 
-function mapOfficialExpeditionAwards(
-  awards: OfficialExpeditionAward[],
-  snapshotsByTurn: Map<number, SnapshotCountry[]>,
-  turns: number[],
-): MappedExpeditionAward[] {
-  return awards.map((award) => {
-    const allianceCountry = findSnapshotForAllianceName(award.allianceName, award.turn, snapshotsByTurn, turns)
-    const allianceId = allianceCountry?.alliance_id ?? `timeline:${normalizeCountryName(award.allianceName)}`
-    return {
-      ...award,
-      allianceId,
-    }
-  })
-}
-
-function resolveTimelineCountryAlias(name: string, aliases: OfficialCountryAlias[]): string {
-
-  const aliasesByOldName = new Map(aliases.map((alias) => [normalizeCountryName(alias.oldName), alias.newName]))
+function resolveTimelineCountryAlias(name: string, aliasesByOldName: Map<string, string>): string {
   let resolved = name
   const visited = new Set<string>()
   while (true) {
@@ -1640,18 +1855,21 @@ function mapOfficialWarsToMovements(
   turns: number[],
   aliases: OfficialCountryAlias[],
 ): Movement[] {
+  const snapshotNameIndex = buildSnapshotNameIndex(snapshotsByTurn)
+  const aliasesByOldName = new Map(aliases.map((alias) => [normalizeCountryName(alias.oldName), alias.newName]))
+  const resolveAlias = (name: string) => resolveTimelineCountryAlias(name, aliasesByOldName)
+
   return wars.map((war) => {
     const fromTimelineName = war.outcome === 'victory' ? war.loserName! : war.partyOneName!
     const toTimelineName = war.outcome === 'victory' ? war.winnerName! : war.partyTwoName!
     // On privilégie d'abord une correspondance historique directe. Si le nom a
-    // été remplacé avant la première capture disponible, on suit ensuite la chaîne
-    // de renommages de la chronologie pour retrouver l'identité actuelle.
-    const fromCountry = findSnapshotForCountryName(fromTimelineName, war.turn, snapshotsByTurn, turns)
-      ?? findSnapshotForCountryName(resolveTimelineCountryAlias(fromTimelineName, aliases), war.turn, snapshotsByTurn, turns)
-    const toCountry = findSnapshotForCountryName(toTimelineName, war.turn, snapshotsByTurn, turns)
-      ?? findSnapshotForCountryName(resolveTimelineCountryAlias(toTimelineName, aliases), war.turn, snapshotsByTurn, turns)
-    const fromName = fromCountry?.country_name ?? resolveTimelineCountryAlias(fromTimelineName, aliases)
-    const toName = toCountry?.country_name ?? resolveTimelineCountryAlias(toTimelineName, aliases)
+    // été remplacé avant la première capture disponible, on suit la chaîne d'alias.
+    const fromCountry = findSnapshotForCountryName(fromTimelineName, war.turn, snapshotNameIndex, turns)
+      ?? findSnapshotForCountryName(resolveAlias(fromTimelineName), war.turn, snapshotNameIndex, turns)
+    const toCountry = findSnapshotForCountryName(toTimelineName, war.turn, snapshotNameIndex, turns)
+      ?? findSnapshotForCountryName(resolveAlias(toTimelineName), war.turn, snapshotNameIndex, turns)
+    const fromName = fromCountry?.country_name ?? resolveAlias(fromTimelineName)
+    const toName = toCountry?.country_name ?? resolveAlias(toTimelineName)
     const fromAllianceId = fromCountry?.alliance_id ?? null
     const toAllianceId = toCountry?.alliance_id ?? null
     return {
@@ -1686,6 +1904,7 @@ function buildAllianceRankings(countries: Array<any>) {
     const rows: Array<{
       id: string; name: string; value: number; soldiers: number; members: number;
       kind: 'alliance' | 'country'; allianceId: string | null; allianceName: string;
+      playerHappiness?: string | number | null; happinessTriggerEnabled?: boolean; happinessTriggerThreshold?: number;
     }> = []
 
     for (const country of countries) {
@@ -1700,6 +1919,9 @@ function buildAllianceRankings(countries: Array<any>) {
         kind: 'country',
         allianceId: country.allianceId ?? null,
         allianceName: country.allianceId ? normalizedAllianceName(country.allianceName) : 'Sans alliance',
+        playerHappiness: country.playerHappiness ?? null,
+        happinessTriggerEnabled: country.happinessTriggerEnabled !== false,
+        happinessTriggerThreshold: n(country.happinessTriggerThreshold ?? 80),
       })
 
       if (country.allianceId) {

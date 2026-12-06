@@ -23,7 +23,7 @@ export function usageMetricsMiddleware(req: Request, res: Response, next: NextFu
       const routeKey = routePath.slice(0, 240) || (typeof routeRequest.route?.path === "string" ? routeRequest.route.path : "/unknown");
       const method = req.method.toUpperCase().slice(0, 12);
       const durationMs = Math.max(0, Date.now() - startedAt);
-      const analysisRequest = /dashboard|players|rankings|world/i.test(routeKey) ? 1 : 0;
+      const analysisRequest = /dashboard|players|rankings|world|wars/i.test(routeKey) ? 1 : 0;
       const dbStatements = tracker.statements;
 
       const persistence = withoutDbUsageTracking(() => pool.query(

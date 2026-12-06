@@ -300,6 +300,13 @@
   font-size: 1.28rem;
 }
 
+.detail-heading-row__name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem .6rem;
+}
+
 .detail-heading-row p {
   margin: 0;
   color: #91a1bf;
